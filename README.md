@@ -71,6 +71,8 @@ See [architecture](docs/ARCHITECTURE.md), [decisions](docs/DECISIONS.md), [open 
 
 ## Backend implementation roadmap
 
+See the [concise project roadmap](docs/ROADMAP.md) for the next features in implementation order; detailed contracts and acceptance criteria remain in the plans below.
+
 The current integration implements BRIEF-01 and BRIEF-02, plus only the configuration, SQLite schema/storage, source-state, and consistent read-snapshot foundation from BRIEF-03. It does not implement acquisition, synchronization, a scheduler, or the connected BRIEF-04/05 capabilities. [Verification](docs/VERIFICATION.md#integrated-backend-scaffold--2026-11-07) records the exercised API/UI, domain/persistence tests, Docker volume restart and failure/recovery checks without claiming live-provider delivery.
 
 Start with [shared architecture and contracts](docs/plans/SHARED_CONTRACTS.md), which defines identity, configuration, SQLite/sync behavior, ownership, dependencies and unresolved gates.

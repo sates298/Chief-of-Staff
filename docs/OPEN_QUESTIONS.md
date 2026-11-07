@@ -11,7 +11,7 @@ The authoritative implementation gates and their blocking milestones are in [sha
 - Select query horizons, sync cadence and freshness bounds; do not infer these from Polish UI or fixture dates.
 - Confirm real task status/date/project mappings and daily-grouping precedence. A reminder is not automatically a deadline; workflow status is not daily intention.
 - Approve calendar inclusion/busy/attendance and duplicate/conflict policies, email relevance/uncertainty rules, and metric semantics.
-- Select secrets handling, permitted stored content, retention/deletion, backup/restore and local access safeguards. SQLite does not settle these policies.
+- Secrets handling is decided (encrypted token file, macOS Keychain key; see [decisions](DECISIONS.md)). Still select permitted stored content, retention/deletion, backup/restore, and confirm company Workspace admin/employer approval for reading company mail and calendars.
 - Decide whether changes since morning should use a non-AI data baseline while AI is deferred; define capture time and relevant changes before claiming this section works.
 - Before later AI work, choose runtime/model, generation policy and permission to transmit selected personal data. No model or orchestration framework is selected.
 - Define explicit source-to-CoS-project mappings and any persistent color preferences; names alone must not merge identities.

@@ -2,7 +2,7 @@
 
 ## 2026-11-03: Read-only Daily Brief (accepted)
 
-The product presents information without changing tasks, events, or messages. Write actions require a separate approved design. The broader requirements are in `HANDOFF.md`.
+The product presents information without changing tasks, events, or messages. Write actions require a separate approved design. The broader requirements are in `HANDOFF.md`. Amended on 2026-11-07: read-only applies to initial delivery; see the product direction entry below.
 
 ## 2026-11-03: React, TypeScript, Vite and FastAPI scaffold (accepted for this iteration)
 
@@ -55,3 +55,17 @@ This records implementation scope, not completion of full BRIEF-03/04/05. Coordi
 Use Europe/Warsaw as the default application timezone in local development and Compose, with a valid IANA override through COS_TIMEZONE. Empty or absent environment values retain the default. Compute real local-day boundaries rather than a fixed UTC offset; persist instants in UTC and keep all-day values date-only.
 
 Calendar readiness and exact empty counts require complete coverage of the requested day. Preserve canceled, tentative, confirmed and unknown source statuses visibly without deciding an event-exclusion policy. Render all-day spans as single dates or inclusive display ranges while leaving the canonical exclusive end unchanged. Refresh windows, source selection, meeting/conflict rules and other existing gates remain unresolved.
+
+## 2026-11-07: Credential storage and Google account scope (accepted; not implemented)
+
+Store Google OAuth refresh tokens encrypted (AES-GCM) in a dedicated file on a separate secrets volume, never in SQLite content rows, environment variables, logs, images or git. The encryption key lives in the host macOS Keychain and is injected at container start as a temporary secret file; the OAuth client configuration is a gitignored Compose file secret. Access tokens stay in memory. Use read-only scopes, a Desktop OAuth client with PKCE, `state` validation and a loopback-only redirect; run the container as non-root with `0600` secret files.
+
+Accounts in scope: one personal Google account and two company Google Workspace accounts. Gmail may read message content, which requires `gmail.readonly` (a restricted scope) rather than `gmail.metadata`. External "Testing" OAuth apps receive 7-day refresh tokens, so the personal account needs a production-status (unverified) app; Workspace admin policy may block or require allowlisting of the app for company accounts.
+
+Still open: employer permission and Workspace admin policy for company accounts, whether the two Workspace accounts belong to one organization, stored-content limits, retention/deletion and backup/restore. Permission to read content is not permission to persist all bodies indefinitely.
+
+## 2026-11-07: Product direction beyond the read-only Daily Brief (accepted direction; not implemented)
+
+Deliver the connected, read-only, non-AI Daily Brief first. Afterwards, the product may grow into a cross-provider task workspace, a personal daily plan stored in CoS, selected manual task actions, Busy-block calendar automation and AI assistance, in the order given in the [roadmap](ROADMAP.md). The source systems stay authoritative; CoS is not a replacement task manager or mail client.
+
+Each write capability needs its own approved design before implementation: provider write interface, minimal permissions, allowed operations, concurrency/failure handling, readback verification and privacy limits. Read access approved so far does not imply write access. AI may only propose; mutations run through a separate validated execution path that AI cannot reach. How write credentials are separated from the read-only grants is an open decision.
