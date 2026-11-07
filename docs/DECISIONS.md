@@ -29,3 +29,29 @@ Workflow status is independent of daily intention. Preserve the distinction betw
 ## 2026-11-05: Explicit sample view for reviewing the layout (accepted for this iteration)
 
 The approved visual preview contains illustrative data, while the scaffold has no connected sources. Keep the normal view empty/unavailable and provide an opt-in, clearly labeled sample view at `?demo=1`. Fixtures demonstrate all seven sections and the task interactions without claiming real accounts, generated briefings, or synchronization. The health indicator continues to report actual API reachability independently. This does not authorize provider integration, AI calls, or task mutations.
+
+## 2026-11-06: Canonical domains and separate provider adapters (accepted direction; not implemented)
+
+Use minimal, extensible provider-independent Task, Calendar, CalendarEvent and EmailMessage models. Keep source account/collection identity separate from optional CoS Project identity; do not force all categories into one generic Container or treat daily intention as workflow status. Daily Brief projects canonical data rather than defining provider schemas.
+
+Rationale: replaceable integrations and reusable data outside the first dashboard. Consequence: adapters normalize source semantics, while unknown fields remain explicit; the sample frontend types are not canonical contracts. See [shared contracts](plans/SHARED_CONTRACTS.md) for proposed technical details and gates.
+
+## 2026-11-06: Domain roadmap scope and first connected delivery (accepted planning choices; not implemented)
+
+Create scaffold-first plans with a roadmap through connected operation and later MVP capabilities. Target local single-user Docker with SQLite. Start tasks with TaskNotes, email with Gmail / Google Workspace, and calendars with Google before iCloud. TaskNotes access remains explicitly undecided.
+
+Defer AI from initial delivery. Narrative generation and AI suggestions must remain unavailable, not fabricated; a non-AI morning baseline is a separate unresolved decision. This is not a claim that the full AI-powered product is delivered. Live account access, provider schemas, security/retention policies, date/grouping/relevance rules and subsequent providers require their documented decisions/evidence.
+
+Rationale: deliver one coherent read-only system incrementally without choosing unknown access methods or AI technology. Consequence: four compatible plans share one architecture and dependency graph; a selected first-provider blocker prevents declaring the connected milestone complete. See [Daily Brief rollout](plans/DAILY_BRIEF_PLAN.md#9-dependencies-decision-gates-and-rollout).
+
+## 2026-11-07: Integrated scaffold implementation record
+
+The code now provides the source-free `GET /api/daily-brief` read model, normal-mode UI consumption, and the configuration/SQLite/read-snapshot portion of BRIEF-03. SQLite stores typed domain records and scoped source state; no provider adapters, acquisition, scheduler, credentials, classification policy, generated summary, or morning baseline are implemented. Task rows without approved mapping rules remain visible in a pending-rules diagnostic outside the three product groups.
+
+This records implementation scope, not completion of full BRIEF-03/04/05. Coordinator verification of the scoped scaffold passed: backend behavior, frontend typecheck/build, actual HTTP/UI, Compose, SQLite process restart and Docker volume persistence. Exact evidence and remaining limits are in [verification](VERIFICATION.md#integrated-backend-scaffold--2026-11-07); no live-provider access or acquisition was tested.
+
+## 2026-11-07: Warsaw timezone and faithful calendar presentation (accepted)
+
+Use Europe/Warsaw as the default application timezone in local development and Compose, with a valid IANA override through COS_TIMEZONE. Empty or absent environment values retain the default. Compute real local-day boundaries rather than a fixed UTC offset; persist instants in UTC and keep all-day values date-only.
+
+Calendar readiness and exact empty counts require complete coverage of the requested day. Preserve canceled, tentative, confirmed and unknown source statuses visibly without deciding an event-exclusion policy. Render all-day spans as single dates or inclusive display ranges while leaving the canonical exclusive end unchanged. Refresh windows, source selection, meeting/conflict rules and other existing gates remain unresolved.

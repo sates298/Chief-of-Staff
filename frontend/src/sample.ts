@@ -1,149 +1,136 @@
-import type { Brief } from "./brief";
+import type { Availability, Badge, BriefPresentation, DisplayTask, Project } from "./brief";
 
-// Illustrative data only; it is never presented as connected source data.
-export const sample: Brief = {
-  summary: "Masz dziś trzy spotkania. Propozycja dla Atlas ma termin o 16:00. Przed jutrzejszym demo Boreal warto sprawdzić scenariusze. Dwie wiadomości wymagają przejrzenia. Opcjonalne sprawy możesz zostawić na wolną chwilę.",
-  metrics: ["3", "3", "2", "1"],
-  tasks: [
-    {
-      title: "Wysłać propozycję do klienta",
-      project: "Atlas",
-      status: "W toku",
-      source: "TaskNotes",
-      kind: "deadline",
-      timing: "Termin dziś · 16:00",
-      reason: "Ustalony termin",
-      group: "today"
+const ready: Availability = "ready";
+const projects: Project[] = [
+  { id: "project-atlas", name: "Atlas", display_color: "#345cc1" },
+  { id: "project-boreal", name: "Boreal", display_color: "#8750a9" },
+  { id: "project-personal", name: "Osobiste", display_color: "#28775c" },
+];
+const badge = (kind: Badge["kind"], label: string): Badge => ({ kind, label });
+const task = (
+  id: string,
+  title: string,
+  status: string,
+  projectId: string,
+  badges: Badge[],
+): DisplayTask => ({ id, title, status, projectId, sourceLabel: "Lista przykładowa", badges });
+export const sample: BriefPresentation = {
+  date: "2026-11-07",
+  timezone: "Europe/Warsaw",
+  projects,
+  summary: {
+    data: {
+      narrative:
+        "Masz dziś trzy spotkania. Propozycja dla Atlas ma termin o 16:00. Przed jutrzejszym demo Boreal warto sprawdzić scenariusze.",
     },
-    {
-      title: "Sprawdzić scenariusze przed demo",
-      project: "Boreal",
-      status: "Do zrobienia",
-      source: "TaskNotes",
-      kind: "suggestion",
-      timing: "Sugestia CoS",
-      reason: "Demo jutro o 10:00",
-      group: "today"
-    },
-    {
-      title: "Dokończyć opis rozwiązania",
-      project: "Atlas",
-      status: "W toku",
-      source: "TaskNotes",
-      kind: "planned",
-      timing: "Zaplanowane na dziś",
-      reason: "Twój plan",
-      group: "today"
-    },
-    {
-      title: "Umówić przegląd samochodu",
-      project: "Osobiste",
-      status: "Otwarte",
-      source: "Przypomnienia",
-      kind: "planned",
-      timing: "Zaplanowane na dziś",
-      reason: "Twój plan",
-      group: "today"
-    },
-    {
-      title: "Kupić baterie do czujnika",
-      project: "Osobiste",
-      status: "Otwarte",
-      source: "Przypomnienia",
-      kind: "optional",
-      timing: "Przy zakupach",
-      group: "optional"
-    },
-    {
-      title: "Przejrzeć bibliotekę do eksportu",
-      project: "Atlas",
-      status: "Backlog",
-      source: "TaskNotes",
-      kind: "optional",
-      timing: "Wolne 20–30 min",
-      group: "optional"
-    },
-    {
-      title: "Uporządkować zdjęcia",
-      project: "Osobiste",
-      status: "Otwarte",
-      source: "Przypomnienia",
-      kind: "optional",
-      timing: "W domu · bez terminu",
-      group: "optional"
-    },
-    {
-      title: "Demo Boreal",
-      project: "Boreal",
-      status: "Do zrobienia",
-      source: "TaskNotes",
-      kind: "planned",
-      timing: "Jutro · 10:00",
-      group: "future"
-    },
-    {
-      title: "Opłacić ubezpieczenie",
-      project: "Osobiste",
-      status: "Otwarte",
-      source: "Przypomnienia",
-      kind: "deadline",
-      timing: "Piątek · termin",
-      group: "future"
-    },
+    availability: ready,
+    stale: false,
+    reasonCode: null,
+  },
+  metrics: [
+    { id: "meetings", value: 3, availability: ready, stale: false },
+    { id: "tasks", value: 3, availability: ready, stale: false },
+    { id: "important_messages", value: 2, availability: ready, stale: false },
+    { id: "alerts", value: 1, availability: ready, stale: false },
   ],
-  timeline: [
-    {
-      time: "09:00–09:30",
-      title: "Planowanie tygodnia",
-      detail: "Kalendarz służbowy"
+  timeline: {
+    data: [
+      { id: "sample-event-01", time: "09:00–09:30", title: "Planowanie tygodnia", detail: "Kalendarz służbowy", badges: [] },
+      { id: "sample-event-02", time: "11:00–12:00", title: "Przegląd rozwiązania", detail: "Atlas · kalendarz służbowy", projectId: "project-atlas", badges: [] },
+      { id: "sample-event-03", time: "15:00–15:30", title: "Rozmowa z klientem", detail: "Boreal · kalendarz służbowy", projectId: "project-boreal", badges: [] },
+    ],
+    availability: ready,
+    stale: false,
+    reasonCode: null,
+  },
+  tasks: {
+    data: {
+      today: [
+        task("sample-task-01", "Wysłać propozycję do klienta", "W toku", "project-atlas", [
+          badge("deadline", "Termin dziś · 16:00"),
+          badge("planned", "Zaplanowane na dziś"),
+        ]),
+        task("sample-task-02", "Sprawdzić scenariusze przed demo", "Do zrobienia", "project-boreal", [
+          badge("suggestion", "Sugestia CoS"),
+        ]),
+        task("sample-task-03", "Dokończyć opis rozwiązania", "W toku", "project-atlas", [
+          badge("planned", "Zaplanowane na dziś"),
+        ]),
+        task("sample-task-04", "Umówić przegląd samochodu", "Otwarte", "project-personal", [
+          badge("planned", "Zaplanowane na dziś"),
+        ]),
+      ],
+      optional: [
+        task("sample-task-05", "Kupić baterie do czujnika", "Otwarte", "project-personal", [
+          badge("opportunity", "Przy zakupach"),
+        ]),
+        task("sample-task-06", "Przejrzeć bibliotekę do eksportu", "Backlog", "project-atlas", [
+          badge("opportunity", "Wolne 20–30 min"),
+        ]),
+        task("sample-task-07", "Uporządkować zdjęcia", "Otwarte", "project-personal", [
+          badge("opportunity", "W domu · bez terminu"),
+        ]),
+      ],
+      future: [
+        task("sample-task-08", "Demo Boreal", "Do zrobienia", "project-boreal", [
+          badge("planned", "Jutro · 10:00"),
+        ]),
+        task("sample-task-09", "Opłacić ubezpieczenie", "Otwarte", "project-personal", [
+          badge("deadline", "Piątek · termin"),
+        ]),
+      ],
+      pendingRules: [],
     },
-    {
-      time: "11:00–12:00",
-      title: "Przegląd rozwiązania",
-      project: "Atlas",
-      detail: "Kalendarz służbowy"
-    },
-    {
-      time: "15:00–15:30",
-      title: "Rozmowa z klientem",
-      project: "Boreal",
-      detail: "Kalendarz służbowy"
-    },
-  ],
-  attention: [{ label: "Termin dziś · 16:00", kind: "deadline", title: "Propozycja dla klienta nadal w toku", project: "Atlas", detail: "Przed wysłaniem potrzebna jest końcowa weryfikacja." }],
-  messages: [
-    {
-      label: "Wymaga odpowiedzi",
-      kind: "deadline",
-      title: "Potwierdzenie zakresu propozycji",
-      project: "Atlas",
-      detail: "Klient prosi o potwierdzenie przed wysłaniem dokumentu."
-    },
-    {
-      label: "Warto przeczytać",
-      title: "Agenda jutrzejszego demo",
-      project: "Boreal",
-      detail: "Zespół przesłał scenariusze i kolejność prezentacji."
-    },
-  ],
-  changes: [
-    {
-      time: "09:40",
-      title: "Rozmowa z klientem przesunięta na 15:00",
-      project: "Boreal",
-      detail: "Wcześniej 14:30 · kalendarz służbowy"
-    },
-    {
-      time: "09:25",
-      title: "Nowa wiadomość dotycząca zakresu propozycji",
-      project: "Atlas",
-      detail: "Uwzględniona w ważnych wiadomościach"
-    },
-    {
-      time: "08:50",
-      title: "„Odebrać przesyłkę” oznaczone jako ukończone",
-      project: "Osobiste",
-      detail: "Zmiana w Przypomnieniach"
-    },
-  ],
+    availability: ready,
+    stale: false,
+    reasonCode: null,
+  },
+  attention: {
+    data: [
+      {
+        id: "sample-attention-01",
+        title: "Propozycja dla klienta nadal w toku",
+        detail: "Przed wysłaniem potrzebna jest końcowa weryfikacja.",
+        projectId: "project-atlas",
+        label: "Termin dziś · 16:00",
+        badges: [badge("deadline", "Termin dziś · 16:00")],
+      },
+    ],
+    availability: ready,
+    stale: false,
+    reasonCode: null,
+  },
+  messages: {
+    data: [
+      {
+        id: "sample-message-01",
+        title: "Potwierdzenie zakresu propozycji",
+        detail: "Klient prosi o potwierdzenie przed wysłaniem dokumentu.",
+        sourceLabel: "Skrzynka przykładowa",
+        projectId: "project-atlas",
+        badges: [badge("action_required", "Wymaga odpowiedzi")],
+      },
+      {
+        id: "sample-message-02",
+        title: "Agenda jutrzejszego demo",
+        detail: "Zespół przesłał scenariusze i kolejność prezentacji.",
+        sourceLabel: "Skrzynka przykładowa",
+        projectId: "project-boreal",
+        badges: [badge("worth_reading", "Warto przeczytać")],
+      },
+    ],
+    availability: ready,
+    stale: false,
+    reasonCode: null,
+  },
+  changes: {
+    data: [
+      { id: "sample-change-01", time: "09:40", title: "Rozmowa z klientem przesunięta na 15:00", detail: "Wcześniej 14:30 · kalendarz służbowy", projectId: "project-boreal", badges: [] },
+      { id: "sample-change-02", time: "09:25", title: "Nowa wiadomość dotycząca zakresu propozycji", detail: "Uwzględniona w ważnych wiadomościach", projectId: "project-atlas", badges: [] },
+      { id: "sample-change-03", time: "08:50", title: "„Odebrać przesyłkę” oznaczone jako ukończone", detail: "Zmiana w Przypomnieniach", projectId: "project-personal", badges: [] },
+    ],
+    availability: ready,
+    stale: false,
+    reasonCode: null,
+  },
 };

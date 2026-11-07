@@ -1,6 +1,11 @@
 services:
   backend:
     build: ./backend
+    environment:
+      COS_SQLITE_PATH: ${COS_SQLITE_PATH:-/data/daily-brief.sqlite3}
+      COS_TIMEZONE: ${COS_TIMEZONE:-Europe/Warsaw}
+    volumes:
+      - cos_data:/data
     ports:
       - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
     healthcheck:
@@ -22,3 +27,5 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+volumes:
+  cos_data:

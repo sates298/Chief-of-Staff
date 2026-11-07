@@ -59,3 +59,53 @@ The user approved the full-page preview with day-based task groups and colored p
 | Scope | No provider connections, AI calls, new dependencies, task mutations, or persistence added. Original `HANDOFF.md` checksum remains unchanged. |
 
 Live review: <http://127.0.0.1:18080/?demo=1>. The older image files above document the earlier empty scaffold; use the live review to inspect the updated populated layout. The source classification of dates/intention and project matching across future integrations remain open questions.
+
+## Integrated backend scaffold — 2026-11-07
+
+Scope explicitly selected by the user: canonical email/task/calendar contracts, shared configuration and SQLite foundation, and a working Daily Brief API/UI. Four supervised Orca terminals ran `omp --model '@implementer'` with disjoint domain ownership and one integration owner. The coordinator inspected source boundaries, returned defects for correction, and performed the checks below after worker edits settled. This is not completion of live-provider milestones or full BRIEF-03/04/05.
+
+| Check | Observed result |
+| --- | --- |
+| Backend behavior | `PYTHONPATH=backend .venv/bin/python -m unittest discover -s backend/tests -v`: 43 tests pass. Coverage includes canonical identity, strict date-only input, aware instants, DST/exclusive intervals, scope isolation, transactional rollback, typed persistence, pending/disabled/error states, and unknown metric semantics. |
+| Frontend gates | `npm run typecheck` and `npm run build` pass locally; the Docker Node 22 production build also passes. Runtime JSON validation is exercised with an actual canonical-data response and rejects malformed input. |
+| Compose and images | Configuration validates; both images build and both new review services become healthy. Existing `cos-scaffold` services on 18080/18000 were left untouched. |
+| Source-free HTTP | Direct API on 19000 and nginx proxy on 19080 return health 200 and a real Daily Brief response with all sections, empty sources, null unknown metrics, disabled AI and no morning baseline. Unknown API paths return JSON 404. |
+| Cross-domain persistence | A disposable database received constructed canonical task, calendar, event and email records through actual storage methods. A replayed task retained one stable identity; a fresh store read back typed dates, independent plans and source references. The behavioral suite additionally verified email recipient ordering through SQLite. Synthetic smoke records were not connected sources and were never inserted into the review database. |
+| Canonical-data HTTP and frontend boundary | A separate real Uvicorn process read that disposable database. Its API preserved task facts/provenance, blank email subject and unknown metrics; events with differing offsets were ordered by actual UTC instants. The frontend's actual parser/presentation functions consumed the response, preserved deadline and plan badges, showed a Polish blank-subject fallback and kept tasks outside unapproved daily grouping. |
+| Source isolation | Disabling the disposable task scope hid only its cached task; calendar/email data remained readable. A failed task refresh retained the cached record, partial/stale state and the original last-success timestamp. |
+| Process and volume restart | Restarting the disposable API preserved task/event/email IDs and cached source state. Restarting the Docker backend preserved the same SQLite volume file/inode and schema version; the runtime user is non-root. The review database remained record-free. Container IANA timezone/DST support was also exercised. |
+| Storage failure and recovery | An invalid canonical status in the disposable database produced a safe HTTP 503 while health stayed 200; repair restored reads. Separately, temporarily setting the new empty review database to an unsupported schema version produced a real proxied 503. The browser showed a product-read error while API health remained available, without sample fallback or a false unconfigured-source claim. Restoring its original schema version and using read retry recovered. |
+| UI and interaction | Actual browser inspected at 1440 × 1100 and 390 × 844 in light/dark themes. All seven sections remain; no horizontal overflow was observed. Dark preference survived reload. Sample project filtering uses stable IDs, native disclosures toggle with Enter, and returning from a filtered sample resets the project and removes all sample rows/counts. |
+| Architecture | AST import inspection confirms domain modules import no FastAPI, database, provider or Daily Brief layers. Actual source directories are `domain`, `persistence`, `daily_brief`, and `api`; no placeholder provider/sync directories or fixture-backed adapters were added. Polish presentation labels remain in the copy module. |
+| Observability | Container and disposable API startup/request logs were inspected. Expected fault-injection requests show 503 without private payload/traceback output; normal reads/health return 200. No uncaught browser errors were observed during the completed UI scenarios. |
+
+The first integrated gate run exposed a frontend type-guard error, a missing test import, an incorrect timezone fixture, and a source-availability defect. Those were corrected before the successful gate run; no test was weakened to accept the faulty pending/partial behavior.
+
+Current isolated review:
+
+```sh
+FRONTEND_PORT=19080 BACKEND_PORT=19000 docker compose -p cos-backend-scaffold up -d --build --wait
+```
+
+UI: <http://127.0.0.1:19080/>. API: <http://127.0.0.1:19000/api/daily-brief>. Stop only this review instance with `docker compose -p cos-backend-scaffold down`; omit volume deletion to retain its database.
+
+The older preview images above document earlier UI iterations, not this verification run. Current light/dark desktop/narrow screenshots were inspected during execution. Temporary canonical-data processes and artifacts are removed after verification.
+
+Remaining scope: no TaskNotes/Gmail/Google/iCloud/Reminders/Jira adapter, OAuth/credentials, acquisition, scheduler, approved classification/grouping/conflict policies, backup/retention workflow, morning baseline or AI generation. Existing plan gates remain authoritative. The original handoff is preserved; no commit, merge, reset or push was performed.
+
+## Warsaw timezone and calendar review fixes — 2026-11-07
+
+Scope: user-confirmed Europe/Warsaw default plus the three reviewed correctness fixes: query-aware calendar coverage, visible event status, and faithful all-day span display. Two supervised Orca terminals ran `omp --model '@smol'` with disjoint backend/frontend ownership; the coordinator integrated and verified the result. The optional email-recipient query optimization was not included.
+
+| Check | Observed result |
+| --- | --- |
+| Backend gate | `cd backend && ../.venv/bin/python -m unittest discover -s tests -v`: 49 tests pass. New cases cover missing/yesterday/full/partial/mixed/stale/error coverage and exact Warsaw 23/25-hour local-day boundaries, with a controlled clock. |
+| Initial regression correction | The first run exposed a test-fixture isolation error: the March DST scope remained selected during the October subcase. Both dates now update the same selected scope; no readiness assertion was weakened. |
+| Frontend gate | `npm run typecheck` and `npm run build` pass. The Compose Node 22 production image also builds successfully. |
+| Presentation boundaries | A throwaway esbuild/Node harness exercised the actual parser and presentation code. Canceled, tentative, unknown and confirmed events retain distinct Polish labels; timed events display Warsaw time. Single-day, multi-day, leap-day, year-boundary and DST-weekend spans retain the correct inclusive display end under both Europe/Warsaw and America/Los_Angeles process timezones. |
+| Actual coverage HTTP | A disposable SQLite database and real Uvicorn API returned pending/null counts for yesterday-only or missing coverage, partial/null counts for a half-day snapshot, ready/zero for complete empty coverage, and partial/stale for failed refresh with cached coverage. Calendar coverage also constrains alert availability and exact zero counts. |
+| Actual UI | The built frontend consumed that disposable API through a temporary same-origin proxy, without sample mode or intercepted responses. Its six constructed canonical events showed all four statuses and single-/multi-day spans. Light/dark screenshots were inspected at 1440 × 1100 and 390 × 844; no horizontal overflow or browser console errors were observed. |
+| Rebuilt review instance | Compose configuration validates. `FRONTEND_PORT=19080 BACKEND_PORT=19000 docker compose -p cos-backend-scaffold up -d --build --wait` rebuilt both services and reported them healthy. Direct and proxied Daily Brief HTTP 200 responses contain Europe/Warsaw and the actual local date, empty sources and null unknown metrics; health remains 200 and unknown API routes return JSON 404. |
+| Isolation and logs | Synthetic events existed only in the disposable smoke database, never in the persistent review database. The rebuilt normal UI has seven sections and no synthetic rows. Disposable and container startup/request logs and browser console output were inspected; normal startup/reads succeeded without uncaught errors. |
+
+The review remains at <http://127.0.0.1:19080/>. Temporary verification servers, scripts and databases were removed after inspection; the older cos-scaffold instance and persistent volumes were left intact. No provider acquisition, new dependencies, source mutations, commit or push was added.

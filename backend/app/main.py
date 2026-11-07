@@ -1,7 +1,38 @@
+from __future__ import annotations
+
+import logging
+import sqlite3
+from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator
+
 from fastapi import FastAPI
 
-app = FastAPI(title="Chief of Staff API")
+from app.api.daily_brief import router as daily_brief_router
+from app.api.health import router as health_router
+from app.config import AppConfig, load_config
+from app.persistence.sqlite import SQLiteStore
 
-@app.get("/api/health")
-def health() -> dict[str, str]:
-    return {"status": "ok"}
+logger = logging.getLogger(__name__)
+
+
+def create_app(config: AppConfig | None = None) -> FastAPI:
+    settings = config or load_config()
+    store = SQLiteStore(settings.sqlite_path)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        try:
+            store.initialize()
+        except (OSError, sqlite3.Error) as exc:
+            logger.error("SQLite initialization failed (%s)", type(exc).__name__)
+        yield
+
+    application = FastAPI(title="Chief of Staff API", lifespan=lifespan)
+    application.state.config = settings
+    application.state.store = store
+    application.include_router(health_router)
+    application.include_router(daily_brief_router)
+    return application
+
+
+app = create_app()

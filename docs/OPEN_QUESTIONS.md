@@ -1,10 +1,18 @@
 # Open questions
 
-- How should Google and iCloud calendars, Apple Reminders, Obsidian TaskNotes, and email be accessed and authorized?
-- What normalized data contracts, synchronization schedules, failure handling, and freshness indicators are needed?
-- What persistence, secrets management, and retention are appropriate for personal data?
-- Which AI model and orchestration approach should produce briefings, and under what refresh policy?
-- What are the deployment, authentication, PWA, and mobile requirements?
-- Is a UI component library useful once interactions extend beyond the current shell?
-- How do source dates, lists, tags, project identifiers, and explicit user intent distinguish daily plans, true deadlines, optional opportunities, and future tasks? Workflow status alone is insufficient; a reminder date must not silently become a hard deadline.
-- How should projects be matched across providers and how should their color assignments be stored once real data is connected? The current presentation uses stable identities within the supplied data.
+Planning choices resolved on 2026-11-06: local single-user Docker, SQLite, TaskNotes first, Gmail / Google Workspace first, Google Calendar before iCloud, and AI deferred from initial delivery. These are roadmap choices, not implemented capabilities.
+
+The user confirmed `Europe/Warsaw` as the application timezone on 2026-11-07. Other SH-G01 choices remain open.
+
+The authoritative implementation gates and their blocking milestones are in [shared contracts](plans/SHARED_CONTRACTS.md#8-open-decision-gates):
+
+- TaskNotes access method is deliberately undecided. Verify installed version, source identity, actual schema and read-only Docker reachability before implementing its adapter.
+- Confirm authorized Google accounts/calendars and Gmail labels/query/content scope, consent/credential setup, provider semantics and read-only permissions. iCloud, Reminders and Jira need their own later evidence.
+- Select query horizons, sync cadence and freshness bounds; do not infer these from Polish UI or fixture dates.
+- Confirm real task status/date/project mappings and daily-grouping precedence. A reminder is not automatically a deadline; workflow status is not daily intention.
+- Approve calendar inclusion/busy/attendance and duplicate/conflict policies, email relevance/uncertainty rules, and metric semantics.
+- Select secrets handling, permitted stored content, retention/deletion, backup/restore and local access safeguards. SQLite does not settle these policies.
+- Decide whether changes since morning should use a non-AI data baseline while AI is deferred; define capture time and relevant changes before claiming this section works.
+- Before later AI work, choose runtime/model, generation policy and permission to transmit selected personal data. No model or orchestration framework is selected.
+- Define explicit source-to-CoS-project mappings and any persistent color preferences; names alone must not merge identities.
+- PWA/mobile, broader deployment/authentication and a future UI library remain outside the selected local operational delivery.

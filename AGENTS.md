@@ -1,12 +1,13 @@
 # Chief of Staff
 
-Read `HANDOFF.md` for product context and `docs/SCAFFOLD_PLAN.md` for the current scope before editing. This is a read-only personal Daily Brief, not a task manager.
+Read `HANDOFF.md` for product context and `docs/SCAFFOLD_PLAN.md` for the implemented scaffold scope. Before backend/domain work, read [shared contracts](docs/plans/SHARED_CONTRACTS.md) and the relevant email, task, calendar, or Daily Brief plan linked there. This is a read-only personal Daily Brief, not a task manager.
 
 - Work in the worktree requested by the user. Inspect branch and dirty files first; preserve existing work, including the original handoff.
 - Code, comments, technical documentation, and commits use English. Product UI uses Polish (`pl-PL`); keep copy separate from logic.
 - Follow plan → implementation by a smaller-model subagent → verification against the specification. Coordinate file ownership; no overlapping edits. Do not merge, reset, or push automatically.
 - Keep this scaffold small. No real providers, authentication, persistence, synchronization, or LLM calls until specified. Never invent connected accounts, real data, sync times, or generated briefings.
 - Preserve boundaries between presentation, API, and future domain/provider code. Add abstractions when an implementation needs them, rather than building speculative frameworks.
+- Domain roadmaps describe future implementation, not live-access approval. Follow their shared contracts and decision gates; ask unresolved product/security questions and verify provider facts instead of inventing them.
 - Update the README and relevant docs when commands, scope, or architecture change. Record unresolved product choices instead of silently deciding them.
 - Verify type/build checks, Compose configuration, running API responses, and the UI in light/dark and narrow layouts. Document any checks blocked by the environment.
 
