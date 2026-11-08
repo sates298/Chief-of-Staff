@@ -1,25 +1,26 @@
 # Roadmap
 
-Updated: 2026-11-07. Planned implementation order, not a record of completed features. Finish the connected, non-AI Daily Brief first, then add a cross-provider task workspace, personal planning, selected manual actions, Busy-block automation and AI assistance.
+Updated: 2026-11-07. Planned implementation order, not a record of completed features. The source-free Daily Brief is implemented; local Google credential protection and account authorization are implemented pending coordinator verification. Calendar acquisition, cross-provider task workspace, personal planning, selected manual actions, Busy-block automation and AI remain future work.
 
 Initial delivery remains read-only and must satisfy the [shared contracts and decision gates](plans/SHARED_CONTRACTS.md). Later actions are product direction, not approval for live writes: revise the relevant contracts, permissions and acceptance criteria before implementation. AI must remain unable to execute mutations.
 
 ## 1. Shared prerequisites
 
-- [ ] Implement the [selected encrypted token-file and macOS Keychain design](DECISIONS.md#2026-11-07-credential-storage-and-google-account-scope-accepted-not-implemented), including secure Docker secret access.
-- [ ] Implement typed account/connection configuration and explicit source selection using the existing canonical identities.
+- **Google credential-security gate — approved and implemented for local account authorization; coordinator verification pending.** See [accepted credential decision](DECISIONS.md#2026-11-07-credential-storage-and-google-account-scope-accepted-implemented-coordinator-verification-pending). It does not approve provider data acquisition.
+- **Key recovery/backup remains deferred.** Permanent key loss requires confirmed reset, account reconnection and manual revocation of old Google grants.
+- [ ] Implement typed adapter connection settings and explicit source selection; persisted Google account/authorization metadata is not a selected Calendar source.
 - [ ] Agree acquisition horizons, refresh intervals and freshness thresholds; keep the confirmed Europe/Warsaw timezone.
-- [ ] Define permitted stored content, retention, deletion and local access safeguards before importing personal data.
-- [ ] Implement and exercise SQLite backup and restore before relying on connected data.
+- [ ] Define permitted stored provider content, retention, deletion and local access safeguards before importing personal data.
+- [ ] Implement and exercise SQLite backup and restore before relying on connected data. This content-data gate is separate from the implemented credential-security base.
 
 ## 2. Google Calendar: first connected vertical slice
 
-- [ ] Verify read-only authorization and source semantics for one Google account and one selected calendar.
+- [ ] Verify read-only Calendar authorization, source semantics and selected-calendar behavior for one Google account. Existing Google account authorization alone does not satisfy this milestone.
 - [ ] Implement the Google Calendar adapter with canonical occurrence identity, recurrence exceptions, cancellations and faithful time/date mappings.
 - [ ] Complete transactional source reconciliation and checkpoints without treating incomplete reads or changed windows as deletions.
 - [ ] Add bounded, lifecycle-managed scheduled acquisition independently of Daily Brief reads and future AI generation.
 - [ ] Display real persisted events in normal Daily Brief mode with accurate coverage, freshness and recoverable source failures.
-- [ ] Expand acquisition to the selected calendars across the personal Google account and two company Workspace accounts, subject to employer permission and Workspace admin policy.
+- [ ] Expand acquisition to selected calendars across user-approved Google accounts; company Workspace accounts require employer permission and Workspace admin-policy approval.
 
 ## 3. TaskNotes
 

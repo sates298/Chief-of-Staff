@@ -120,11 +120,11 @@ Implementation status: normal-mode fetch, runtime response validation, availabil
 
 ### BRIEF-03 — Shared persistent acquisition foundation
 
-Implementation status: typed per-domain SQLite migrations/storage, stable source-key upserts, scoped source state, persistent Compose volume, supported configuration and one consistent read snapshot are implemented. No acquisition, checkpoint reconciliation, scheduler, backup/restore proof, or full BRIEF-03 delivery is claimed.
+Implementation status: typed per-domain SQLite migrations/storage, stable source-key upserts, scoped source state, persistent Compose volume, supported configuration and one consistent read snapshot are implemented. Local Google credential protection and account authorization are implemented separately, pending coordinator security/runtime verification; they do not constitute acquisition. No provider acquisition, checkpoint reconciliation, scheduler, backup/restore proof, or full BRIEF-03 delivery is claimed.
 
 - Objective: support real domain slices with one coherent configuration/storage/sync implementation.
 - Scope: shared SQLite schema/migrations/read snapshots, account/connection/project mapping, persistent volume, lifecycle-managed scheduler, per-scope source state/checkpoints and safe failures. Domain owners add their specific migrations/queries through this integration point.
-- Dependencies: BRIEF-01, EMAIL-01, TASK-01, CAL-01; SH-G01/SH-G02 decisions before the relevant personal-data operations. Provider verification can run in parallel.
+- Dependencies: BRIEF-01, EMAIL-01, TASK-01, CAL-01; SH-G01; SH-G02-CREDENTIAL for authorized account management and SH-G02-DATA before provider-content operations. Provider verification can run in parallel.
 - Acceptance: migrations work from clean/previous schema; restart retains IDs/state; consistent reads never combine half-committed scopes; incomplete acquisition cannot delete cache or mark successful coverage; process/scheduler ownership is explicit; backup/restore is demonstrated before real data reliance.
 - Verification: behavioral persistence/transaction tests and an actual container/volume restart plus backup/restore exercise. Real-adapter smoke proof follows in the domain acquisition milestones and BRIEF-04; it is not a circular prerequisite for this infrastructure milestone. Infrastructure checks alone do not prove live acquisition.
 

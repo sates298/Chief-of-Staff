@@ -52,7 +52,7 @@ TaskProvider acquisition returns normalized records with verified source scope, 
 - Stable identity must survive account reconnect and, where the source supports it, note moves/renames. A file path alone is not accepted as stable identity without evidence. If the source lacks a persistent ID, request a user-approved identity policy; do not mutate notes to insert IDs silently.
 - Read source snapshots without changing TaskNotes metadata. A read-only adapter must not trigger an operation that updates a note or task as a side effect.
 - Shared sync persists records/checkpoints transactionally after declared coverage is reconciled. Source absence during failed listing, inaccessible folder, filter changes or a temporary API failure is not deletion evidence.
-- Keep source status and timing provenance available for mapping diagnostics, but do not dump vault contents or arbitrary raw metadata into logs, SQLite or API responses. Data retention follows SH-G02.
+- Keep source status and timing provenance available for mapping diagnostics, but do not dump vault contents or arbitrary raw metadata into logs, SQLite or API responses. Data retention follows SH-G02-DATA.
 
 ## 6. Daily Brief interface
 
@@ -78,7 +78,7 @@ The tasks metric is proposed to count distinct actionable task IDs in the approv
 
 - Objective: turn the explicitly unknown access mechanism into an evidence-backed read-only contract.
 - Scope: ask the user for access choice; inspect installed version and sanitized real examples; verify Docker reachability, identity, selected scope, status/date/project semantics and completeness signals.
-- Dependencies: TASK-01, TASK-G01, TASK-G02, SH-G01, SH-G02; ask rather than assume plugin/API/file details.
+- Dependencies: TASK-01, TASK-G01, TASK-G02, SH-G01, SH-G02-CREDENTIAL, SH-G02-DATA; ask rather than assume plugin/API/file details.
 - Acceptance: an authorized read works in the target environment without source mutations; actual examples establish identity and each mapped field; unsupported semantics remain unknown. If access remains undecided, TASK-03 is blocked explicitly while independent domain work continues.
 - Verification: live authorized read, source read-only evidence and documented field mapping. No copied private vault/task bodies in repository fixtures.
 

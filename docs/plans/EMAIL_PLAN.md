@@ -46,7 +46,7 @@ The EmailProvider acquisition contract returns normalized records with declared 
 ## 5. Configuration and acquisition
 
 - Per-connection selection of authorized account, included/excluded labels or query scope, bounded history and permitted preview/content fields. Validate provider-specific options; no unreviewed arbitrary query expansion.
-- Google connection consent and credential handling must satisfy SH-G02 and EMAIL-G01. Reading content through an API is not authorization to send it to an external AI service.
+- Google credential protection is covered by SH-G02-CREDENTIAL; Gmail-specific consent/scopes and EMAIL-G01 evidence remain separately gated. Reading content through an API is not authorization to send it to an external AI service.
 - Verify installed/client API behavior and current provider documentation before choosing read-only scopes, message retrieval formats, incremental history/checkpoints, pagination and recovery from expired history. Do not assume an endpoint or permission string from this plan.
 - Gmail label/query membership is selection context, not canonical deletion. A message moving out of an included label may leave the selected view without being deleted from the source.
 - First bounded acquisition publishes completed coverage only after required pages normalize and reconcile. Failed pages/invalid records leave coverage incomplete and do not remove cached messages. Store a safe error reference, not message text or tokens.
@@ -77,7 +77,7 @@ Connection/freshness metadata comes from SourceState, not received_at. Calendar 
 
 - Objective: resolve live integration prerequisites instead of assuming account or permission details.
 - Scope: confirm account(s), consent app, read-only scopes, selectable labels/query, permitted content, bounded history, pagination and incremental semantics; record evidence and mapping decisions.
-- Dependencies: EMAIL-01, SH-G01, SH-G02, EMAIL-G01; shared infrastructure work may continue independently.
+- Dependencies: EMAIL-01, SH-G01, SH-G02-CREDENTIAL, SH-G02-DATA, EMAIL-G01; shared infrastructure work may continue independently.
 - Acceptance: an authorized read-only request works from the actual Docker environment; it does not mark mail read or modify labels; verified IDs/time fields map to EMAIL-01. Unavailable prerequisites block EMAIL-03 explicitly.
 - Verification: user-authorized live request and sanitized receipt of counts/IDs, with no private bodies/tokens in logs or committed examples.
 

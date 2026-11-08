@@ -1,6 +1,6 @@
 # Calendar domain implementation plan
 
-Date: 2026-11-07. Status: CAL-01 canonical models and tests implemented in code; integrated verification is recorded separately in ../VERIFICATION.md. CAL-02 onward remains gated; no live calendar integration. Domain prefix: CAL.
+Date: 2026-11-07. Status: CAL-01 canonical models and tests implemented in code; local Google account authorization/credential protection is implemented separately, but CAL-02 onward remains gated and no Calendar data integration exists. Integrated verification is recorded in ../VERIFICATION.md. Domain prefix: CAL.
 
 ## When to read this doc
 
@@ -8,7 +8,7 @@ When implementing or extending calendar/event models, adapters, timeline or conf
 
 ## 1. Goal and delivery scope
 
-Aggregate read-only events from replaceable calendar adapters into a unified timeline and factual attention signals. Calendar is a source container; CalendarEvent is an event/occurrence within it. First provider: Google Calendar across the user's two Google accounts and explicitly selected calendars. iCloud is a subsequent adapter milestone, not a dependency of initial Google delivery.
+Aggregate read-only events from replaceable calendar adapters into a unified timeline and factual attention signals. Calendar is a source container; CalendarEvent is an event/occurrence within it. First provider: Google Calendar with multiple Google accounts supported; validate a personal account first. Company Workspace accounts are conditional on employer permission and admin policy. iCloud is a subsequent adapter milestone, not a dependency of initial Google delivery.
 
 Use [shared contracts](SHARED_CONTRACTS.md) for authority, identity, source state, configuration, persistence, milestone order and ownership. Sibling plans: [email](EMAIL_PLAN.md), [tasks](TASK_PLAN.md), [Daily Brief](DAILY_BRIEF_PLAN.md).
 
@@ -16,9 +16,9 @@ Initial delivery includes authorized calendar discovery/selection, canonical eve
 
 ## 2. Current state and confirmed decisions
 
-Canonical Calendar, CalendarEvent and typed timed/all-day spans now live in backend/app/domain/calendars.py, with shared typed SQLite persistence and Daily Brief projections. Temporal helpers preserve exclusive date bounds and actual timezone-aware instants. The normal frontend consumes the product API rather than provider payloads. There are no connected calendar accounts, provider discovery, recurrence acquisition or approved conflict rules; API health remains independent of calendar freshness.
+Canonical Calendar, CalendarEvent and typed timed/all-day spans now live in backend/app/domain/calendars.py, with shared typed SQLite persistence and Daily Brief projections. Temporal helpers preserve exclusive date bounds and actual timezone-aware instants. The local Google authorization manager stores verified account metadata and OAuth grant state, but there are no connected Calendar sources, discovery, recurrence acquisition or approved conflict rules; API health remains independent of calendar freshness.
 
-Confirmed: Calendar and CalendarEvent are separate canonical objects; source account identity can be shared with Gmail; Google first, iCloud later; local Docker and SQLite. The user selected Europe/Warsaw on 2026-11-07; exact account/calendar selection, permissions, recurrence/incremental semantics and attention policies still need evidence or approval.
+Confirmed: Calendar and CalendarEvent are separate canonical objects; source account identity can be shared with Gmail; Google first, iCloud later; local Docker and SQLite. The Google Desktop OAuth layer is limited to `openid`, `email`, `https://www.googleapis.com/auth/calendar.calendarlist.readonly`, and `https://www.googleapis.com/auth/calendar.events.readonly`. OAuth success does not select a calendar or authorize content persistence. Exact account/calendar selection, permissions for live access, recurrence/incremental semantics and attention policies still need evidence or approval; company Workspace access additionally requires employer permission and admin-policy approval.
 
 ## 3. Canonical model and semantics
 
@@ -51,10 +51,10 @@ CalendarProvider needs read-only discovery of authorized calendars and bounded o
 
 - Explicit per-account included calendar IDs; readable labels/colors are display data, not selection identity. Reconnect does not create new logical accounts/calendars.
 - Required application timezone, bounded acquisition horizon, refresh/stale policy, and approved handling of all-day, tentative/declined and free/busy information. Verify attendees/response data only if the chosen attention policy needs it; do not ingest complete attendee lists speculatively.
-- CAL-G01 verifies authorized account(s), consent setup, provider documentation/client versions, read-only permissions, recurrence expansion, exceptions, cancellation and full/incremental reconciliation. Do not assume a Google or iCloud endpoint, token lifetime, scope string or authentication mechanism from this plan.
+- CAL-G01 verifies actual account/calendar selection, consent, Calendar API documentation/client versions, recurrence expansion, exceptions, cancellation and full/incremental reconciliation. The implemented account-authorization scopes are narrow and read-only, but live OAuth success is not a Calendar source and does not approve provider-content persistence.
 - The checkpoint belongs to a specific selected calendar/query contract. A changed window/filter requires compatible re-acquisition, not blind cursor reuse. New window coverage must not be claimed from old-window success.
 - A complete reconciliation can remove absent occurrences only within its verified scope. An expired cursor, inaccessible calendar or partial page failure retains cached records and cannot imply mass cancellation/deletion.
-- Calendar metadata changes update the same calendar object. Deselecting a calendar hides it without deleting the source; expiration/retention of cached data follows SH-G02. A canceled occurrence updates/removes active presentation based on verified provider evidence.
+- Calendar metadata changes update the same calendar object. Deselecting a calendar hides it without deleting the source; expiration/retention of cached data follows SH-G02-DATA. A canceled occurrence updates/removes active presentation based on verified provider evidence.
 - Multiple accounts can contain copied representations of the same meeting. Preserve source identity. Do not merge by title/time or treat cross-account copies as two competing commitments without CAL-G02-approved equivalence/conflict policy.
 
 ## 6. Daily Brief interface
@@ -79,9 +79,9 @@ Attention rules use canonical spans and approved busy/participation/equivalence 
 
 ### CAL-02 — Verify Google access and calendar selection
 
-- Objective: establish an authorized, evidence-backed source contract for both intended accounts.
-- Scope: confirm accounts and selected calendars, consent/read-only permissions, source IDs/time zones, recurrence/exception identity, pagination, cancellation and incremental behavior.
-- Dependencies: CAL-01, CAL-G01, SH-G01, SH-G02; may proceed alongside shared infrastructure.
+- Objective: establish an authorized, evidence-backed source contract for one user-approved Google account first; validate additional/company accounts only when authorized.
+- Scope: confirm the approved account and selected calendars, consent/read-only permissions, source IDs/time zones, recurrence/exception identity, pagination, cancellation and incremental behavior.
+- Dependencies: CAL-01, CAL-G01, SH-G01, SH-G02-CREDENTIAL, SH-G02-DATA; may proceed alongside shared infrastructure.
 - Acceptance: actual container can read permitted calendar metadata and bounded occurrences; no source mutation permission/operation is required; sanitized real examples map correctly, including a recurring exception and all-day event where available. Any unavailable account remains an explicit blocker, not a fake connection.
 - Verification: authorized live read and documented normalized mapping/coverage evidence without leaking event descriptions, tokens or attendee details.
 
@@ -127,7 +127,7 @@ These are future implementation checks, not checks run while writing the plan.
 
 ## 9. Dependencies, decision gates, and rollout
 
-Read [shared gates](SHARED_CONTRACTS.md#8-open-decision-gates). CAL-G01 resolves actual accounts/API semantics; CAL-G02 resolves event inclusion, attendance/busy and duplicate/conflict policies; SH-G01/02 cover time, freshness, security and retention. Resolve product choices with the user and technical facts with verified documentation/source data.
+Read [shared gates](SHARED_CONTRACTS.md#8-open-decision-gates). CAL-G01 resolves actual accounts/API semantics; CAL-G02 resolves event inclusion, attendance/busy and duplicate/conflict policies; SH-G01/02-CREDENTIAL/02-DATA cover time/freshness, credential verification and content retention/access/backup. Resolve product choices with the user and technical facts with verified documentation/source data.
 
 Rollout: CAL-01 -> CAL-02 -> CAL-03 -> CAL-04, then BRIEF-04. Google account authorizations can be checked independently; full selected scope is not complete until all configured required accounts work. CAL-05 adds iCloud later, as explicitly selected by the user. TaskNotes access does not block calendar work, but remains a first connected delivery dependency in its own domain.
 
