@@ -8,9 +8,14 @@ from collections.abc import AsyncIterator
 from fastapi import FastAPI
 
 from app.api.daily_brief import router as daily_brief_router
+from app.api.integrations import router as integrations_router
 from app.api.health import router as health_router
 from app.config import AppConfig, load_config
 from app.persistence.sqlite import SQLiteStore
+from app.integrations.google_auth import GoogleOAuthClient
+from app.security.credential_store import CredentialStore
+from app.security.google_accounts import GoogleAccountService
+from app.security.key_handoff import KeyHandoff
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +23,18 @@ logger = logging.getLogger(__name__)
 def create_app(config: AppConfig | None = None) -> FastAPI:
     settings = config or load_config()
     store = SQLiteStore(settings.sqlite_path)
+    key_handoff = KeyHandoff(settings.key_handoff_path)
+    credential_store = CredentialStore(
+        settings.credential_directory,
+        key_handoff.get_key,
+        associated_context="google.refresh",
+    )
+    google_accounts = GoogleAccountService(
+        store,
+        key_handoff,
+        credential_store,
+        GoogleOAuthClient(settings.oauth_client_path, settings.google_callback_uri),
+    )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -30,8 +47,12 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     application = FastAPI(title="Chief of Staff API", lifespan=lifespan)
     application.state.config = settings
     application.state.store = store
+    application.state.key_handoff = key_handoff
+    application.state.credential_store = credential_store
+    application.state.google_accounts = google_accounts
     application.include_router(health_router)
     application.include_router(daily_brief_router)
+    application.include_router(integrations_router)
     return application
 
 

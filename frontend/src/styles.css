@@ -826,3 +826,227 @@ footer {
     flex-wrap: wrap;
   }
 }
+.nav-link.current {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.integration-page {
+  max-width: 1000px;
+}
+.integration-page > .page-heading {
+  margin-bottom: 24px;
+}
+.integration-card {
+  padding: 22px;
+  margin: 0 0 16px;
+}
+.integration-card-heading,
+.integration-account-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  min-width: 0;
+}
+.integration-card h2 {
+  font-size: 16px;
+  letter-spacing: -0.02em;
+  margin-bottom: 8px;
+  overflow-wrap: anywhere;
+}
+.integration-card p,
+.integration-host-help p {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+.integration-card .muted {
+  margin-top: 4px;
+}
+.integration-vault,
+.integration-status,
+.integration-credential {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 6px 10px;
+  color: var(--muted);
+  background: var(--soft);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.integration-status.good,
+.integration-vault.good {
+  color: #246a52;
+  border-color: #cce5d9;
+  background: #eff8f3;
+}
+.integration-status.warn,
+.integration-vault.warn {
+  color: #815c23;
+  border-color: #eadbbd;
+  background: #fbf6e9;
+}
+:root[data-theme="dark"] .integration-status.good,
+:root[data-theme="dark"] .integration-vault.good {
+  color: #b4e3cb;
+  border-color: #3a5e4e;
+  background: #20382f;
+}
+:root[data-theme="dark"] .integration-status.warn,
+:root[data-theme="dark"] .integration-vault.warn {
+  color: #ead29d;
+  border-color: #665337;
+  background: #3b3121;
+}
+.integration-sync-note {
+  border-left: 3px solid var(--accent);
+  padding: 8px 11px;
+  margin: 18px 0;
+  background: var(--accent-soft);
+}
+.integration-capability {
+  margin: 10px 0;
+}
+.integration-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+  margin-top: 18px;
+}
+.integration-actions form {
+  margin: 0;
+}
+.integration-button {
+  min-height: 40px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px 14px;
+  color: var(--text);
+  background: var(--surface);
+  font-size: 12px;
+  font-weight: 650;
+}
+.integration-button:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+.integration-button.primary {
+  color: #fff;
+  border-color: #586bd7;
+  background: #586bd7;
+}
+:root[data-theme="dark"] .integration-button.primary {
+  color: #111722;
+  border-color: #a2afff;
+  background: #a2afff;
+}
+.integration-button.danger {
+  color: #9a4939;
+  border-color: #e7c6bf;
+}
+:root[data-theme="dark"] .integration-button.danger {
+  color: #f0b29f;
+  border-color: #68423c;
+}
+.integration-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+.integration-alert,
+.integration-message,
+.integration-empty {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 13px 15px;
+  margin: 14px 0;
+  color: var(--text);
+  background: var(--surface);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.integration-alert.error {
+  border-color: #e7c6bf;
+  color: #9a4939;
+}
+:root[data-theme="dark"] .integration-alert.error {
+  border-color: #68423c;
+  color: #f0b29f;
+}
+.integration-alert.warning {
+  border-color: #eadbbd;
+  color: #71521f;
+  background: #fbf6e9;
+}
+:root[data-theme="dark"] .integration-alert.warning {
+  border-color: #665337;
+  color: #ead29d;
+  background: #3b3121;
+}
+.integration-alert a,
+.integration-host-help a {
+  display: inline-block;
+  margin-top: 8px;
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.integration-accounts {
+  display: grid;
+  gap: 14px;
+}
+.integration-account-label {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+.integration-inline-error {
+  margin-top: 12px;
+  color: #9a4939 !important;
+}
+.integration-host-help {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 16px;
+  margin-top: 16px;
+  background: var(--soft);
+}
+.integration-host-help h2 {
+  font-size: 13px;
+  margin-bottom: 10px;
+}
+.integration-host-help code {
+  display: block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  border-radius: 6px;
+  padding: 8px 10px;
+  margin: 8px 0;
+  color: var(--text);
+  background: var(--bg);
+  font-size: 11px;
+}
+.integration-reset-help {
+  margin-top: 12px;
+  font-size: 12px;
+}
+.integration-reset-help summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+@media (max-width: 650px) {
+  .integration-card {
+    padding: 17px;
+  }
+  .integration-card-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .integration-actions,
+  .integration-actions form {
+    width: 100%;
+  }
+  .integration-actions .integration-button {
+    width: 100%;
+  }
+}

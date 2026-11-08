@@ -17,6 +17,7 @@ import type {
   TaskGroup,
 } from "./brief";
 import { sample } from "./sample";
+import { IntegrationsView } from "./integrations";
 import "./styles.css";
 
 type IconName =
@@ -97,6 +98,7 @@ function initialTheme(): Theme {
 }
 
 function App() {
+  const integrationsRoute = window.location.pathname === "/integrations";
   const [demo, setDemo] = useState(
     () => new URLSearchParams(window.location.search).get("demo") === "1",
   );
@@ -161,7 +163,7 @@ function App() {
   }, [healthAttempt]);
 
   useEffect(() => {
-    if (demo) return;
+    if (demo || integrationsRoute) return;
     const controller = new AbortController();
     setApiBrief(null);
     setBriefRequest("loading");
@@ -184,7 +186,7 @@ function App() {
       window.clearTimeout(timeout);
       controller.abort();
     };
-  }, [demo, briefAttempt]);
+  }, [demo, integrationsRoute, briefAttempt]);
 
   const brief = demo ? sample : apiBrief ?? emptyBrief;
   const request = demo ? "ready" : briefRequest;
@@ -195,7 +197,7 @@ function App() {
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <a className="brand" href="#top">
+        <a className="brand" href="/">
           <span className="brand-mark"><Icon name="spark" size={21} /></span>
           <span>
             <strong>{copy.brand}</strong>
@@ -204,9 +206,21 @@ function App() {
         </a>
         <div className="nav-label">{copy.navigation}</div>
         <nav aria-label={copy.navigation}>
-          <a className="nav-link current" href="#top" aria-current="page">
+          <a
+            className={`nav-link ${integrationsRoute ? "" : "current"}`}
+            href="/"
+            aria-current={integrationsRoute ? undefined : "page"}
+          >
             <Icon name="grid" size={18} />
             <span>{copy.title}</span>
+          </a>
+          <a
+            className={`nav-link ${integrationsRoute ? "current" : ""}`}
+            href="/integrations"
+            aria-current={integrationsRoute ? "page" : undefined}
+          >
+            <Icon name="target" size={18} />
+            <span>{copy.integrations.title}</span>
           </a>
         </nav>
         <div className="sidebar-bottom">
@@ -235,11 +249,13 @@ function App() {
       </aside>
       <main id="top" className="main">
         <header className="topbar">
-          <span>{copy.title}{brief.date ? ` · ${brief.date}` : ""}</span>
+          <span>{integrationsRoute ? copy.integrations.title : `${copy.title}${brief.date ? ` · ${brief.date}` : ""}`}</span>
           <div className="topbar-actions">
-            <button className="demo-toggle" type="button" onClick={toggleDemo}>
-              {demo ? copy.demo.back : copy.demo.show}
-            </button>
+            {!integrationsRoute && (
+              <button className="demo-toggle" type="button" onClick={toggleDemo}>
+                {demo ? copy.demo.back : copy.demo.show}
+              </button>
+            )}
             <div className={`health ${health}`} role="status">
               <span className="health-dot" />
               {copy.health[health]}
@@ -249,7 +265,10 @@ function App() {
             </div>
           </div>
         </header>
-        <div className="content">
+        {integrationsRoute ? (
+          <div className="content"><IntegrationsView /></div>
+        ) : (
+          <div className="content">
           {demo && <div className="demo-banner" role="status">{copy.demo.banner}</div>}
           {!demo && request !== "ready" && (
             <div className={`brief-request ${request}`} role="status">
@@ -374,7 +393,8 @@ function App() {
             />
           </div>
           <footer>{copy.footer}</footer>
-        </div>
+          </div>
+        )}
       </main>
     </div>
   );

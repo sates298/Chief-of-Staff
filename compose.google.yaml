@@ -1,0 +1,8 @@
+services:
+  backend:
+    secrets:
+      - google_oauth_client
+
+secrets:
+  google_oauth_client:
+    file: ${GOOGLE_OAUTH_CLIENT_FILE:-./secrets/google-oauth-client.json}

@@ -200,7 +200,9 @@ class SQLiteStoreTests(unittest.TestCase):
     def test_read_rejects_newer_schema_without_reinitializing_it(self) -> None:
         connection = sqlite3.connect(self.path)
         try:
-            connection.execute("PRAGMA user_version = 2")
+            current_version = connection.execute("PRAGMA user_version").fetchone()[0]
+            future_version = current_version + 1
+            connection.execute(f"PRAGMA user_version = {future_version}")
         finally:
             connection.close()
 
@@ -209,7 +211,10 @@ class SQLiteStoreTests(unittest.TestCase):
 
         connection = sqlite3.connect(self.path)
         try:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(
+                connection.execute("PRAGMA user_version").fetchone()[0],
+                future_version,
+            )
         finally:
             connection.close()
 

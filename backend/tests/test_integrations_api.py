@@ -1,0 +1,412 @@
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime
+import io
+import json
+import os
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+from urllib.parse import parse_qs, urlencode, urlsplit
+import uuid
+
+from app.config import AppConfig
+from app.domain.accounts import GoogleAuthorization, SourceAccount
+from app.integrations.google_auth import GOOGLE_SCOPES
+from app.main import create_app
+from app.security.google_accounts import MAX_BROWSER_SESSIONS
+from app.security.key_handoff import receive_key
+
+
+async def asgi_request(
+    app,
+    method: str,
+    path: str,
+    *,
+    headers: dict[str, str] | None = None,
+    body: bytes = b"",
+):
+    messages: list[dict[str, object]] = []
+    request_headers = []
+    supplied_headers = headers or {}
+    if not any(name.lower() == "host" for name in supplied_headers):
+        request_headers.append((b"host", b"127.0.0.1:8080"))
+    request_headers.extend(
+        (name.lower().encode("ascii"), value.encode("latin-1"))
+        for name, value in supplied_headers.items()
+    )
+    path_only, _, query = path.partition("?")
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1",
+        "method": method,
+        "scheme": "http",
+        "path": path_only,
+        "raw_path": path_only.encode("ascii"),
+        "query_string": query.encode("ascii"),
+        "root_path": "",
+        "headers": request_headers,
+        "client": ("127.0.0.1", 45678),
+        "server": ("127.0.0.1", 8080),
+        "app": app,
+    }
+    sent_body = False
+
+    async def receive():
+        nonlocal sent_body
+        if not sent_body:
+            sent_body = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        await asyncio.sleep(0)
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        messages.append(message)
+
+    await app(scope, receive, send)
+    response_start = next(message for message in messages if message["type"] == "http.response.start")
+    response_body = b"".join(
+        message.get("body", b"")
+        for message in messages
+        if message["type"] == "http.response.body"
+    )
+    response_headers = {
+        name.decode("latin-1").lower(): value.decode("latin-1")
+        for name, value in response_start["headers"]
+    }
+    return response_start["status"], response_headers, response_body
+
+
+class SessionGoogleStub:
+    def configured(self) -> bool:
+        return True
+
+    def authorization_url(self, *, state: str, nonce: str, code_verifier: str) -> str:
+        return f"https://accounts.google.com/o/oauth2/v2/auth?state={state}"
+
+
+class IntegrationAPITests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        root = Path(self.temporary.name)
+        self.config = AppConfig(
+            sqlite_path=root / "brief.sqlite3",
+            credential_directory=root / "credentials",
+            key_handoff_path=root / "handoff" / "unlock.key",
+            oauth_client_path=root / "missing-google-client.json",
+            public_origin="http://127.0.0.1:8080",
+        )
+        self.app = create_app(self.config)
+        self.app.state.store.initialize()
+
+    def request(self, method: str, path: str, **kwargs):
+        return asyncio.run(asgi_request(self.app, method, path, **kwargs))
+
+    def session(self) -> tuple[str, str]:
+        status, headers, body = self.request(
+            "GET",
+            "/api/integrations",
+            headers={"X-CoS-Request": "integrations"},
+        )
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        set_cookie = headers["set-cookie"].lower()
+        self.assertIn("httponly", set_cookie)
+        self.assertIn("samesite=lax", set_cookie)
+        cookie = headers["set-cookie"].split(";", 1)[0]
+        return cookie, data["csrf_token"]
+
+    def test_missing_key_and_client_leave_health_and_source_free_brief_usable(self) -> None:
+        health, _, health_body = self.request("GET", "/api/health")
+        brief, _, brief_body = self.request("GET", "/api/daily-brief")
+        integrations, _, integrations_body = self.request(
+            "GET",
+            "/api/integrations",
+            headers={"X-CoS-Request": "integrations"},
+        )
+
+        self.assertEqual(health, 200)
+        self.assertEqual(json.loads(health_body), {"status": "ok"})
+        self.assertEqual(brief, 200)
+        brief_data = json.loads(brief_body)
+        self.assertEqual(brief_data["timeline"]["availability"], "not_configured")
+        self.assertEqual(integrations, 200)
+        integration_data = json.loads(integrations_body)
+        self.assertEqual(integration_data["vault_status"], "locked")
+        self.assertFalse(integration_data["client_configured"])
+        self.assertEqual(integration_data["accounts"], [])
+
+    def test_simple_cross_site_get_cannot_allocate_or_evict_pending_sessions(self) -> None:
+        handoff_directory = self.config.key_handoff_path.parent
+        handoff_directory.mkdir(mode=0o700)
+        handoff_directory.chmod(0o700)
+        receive_key(self.config.key_handoff_path, io.BytesIO(os.urandom(32)))
+        service = self.app.state.google_accounts
+        service.google = SessionGoogleStub()
+
+        first_session: str | None = None
+        first_state: str | None = None
+        for index in range(MAX_BROWSER_SESSIONS):
+            session_id, _, _ = service.browser_session(None)
+            url = service.begin_authorization(session_id, None)
+            if index == 0:
+                first_session = session_id
+                first_state = parse_qs(urlsplit(url).query)["state"][0]
+        assert first_session is not None
+        assert first_state is not None
+
+        missing_header, headers, body = self.request(
+            "GET",
+            "/api/integrations",
+            headers={"Origin": "https://attacker.example"},
+        )
+        self.assertEqual(missing_header, 403)
+        self.assertEqual(json.loads(body)["error"], "integration_request_header_required")
+        self.assertNotIn("set-cookie", headers)
+
+        wrong_header, _, _ = self.request(
+            "GET",
+            "/api/integrations",
+            headers={"X-CoS-Request": "wrong"},
+        )
+        self.assertEqual(wrong_header, 403)
+
+        at_capacity, headers, body = self.request(
+            "GET",
+            "/api/integrations",
+            headers={"X-CoS-Request": "integrations"},
+        )
+        self.assertEqual(at_capacity, 429)
+        self.assertEqual(json.loads(body)["error"], "browser_session_capacity")
+        self.assertNotIn("set-cookie", headers)
+
+        callback_status, headers, _ = self.request(
+            "GET",
+            f"/api/integrations/google/callback?state={first_state}&error=access_denied",
+            headers={"Cookie": f"cos_browser_session={first_session}"},
+        )
+        self.assertEqual(callback_status, 303)
+        self.assertEqual(
+            headers["location"],
+            f"{self.config.public_origin}/integrations?result=authorization_denied",
+        )
+
+
+    def test_status_and_successful_authorize_renew_browser_cookie(self) -> None:
+        handoff_directory = self.config.key_handoff_path.parent
+        handoff_directory.mkdir(mode=0o700)
+        handoff_directory.chmod(0o700)
+        receive_key(self.config.key_handoff_path, io.BytesIO(os.urandom(32)))
+        self.app.state.google_accounts.google = SessionGoogleStub()
+        cookie, csrf_token = self.session()
+
+        status, headers, _ = self.request(
+            "GET",
+            "/api/integrations",
+            headers={
+                "X-CoS-Request": "integrations",
+                "Cookie": cookie,
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["set-cookie"].split(";", 1)[0], cookie)
+        self.assertIn("max-age=1800", headers["set-cookie"].lower())
+
+        authorized, headers, _ = self.request(
+            "POST",
+            "/api/integrations/google/authorize",
+            headers={
+                "Origin": self.config.public_origin,
+                "Cookie": cookie,
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
+            body=urlencode({"csrf_token": csrf_token}).encode("ascii"),
+        )
+        self.assertEqual(authorized, 303)
+        location = urlsplit(headers["location"])
+        self.assertEqual(
+            (location.scheme, location.netloc, location.path),
+            ("https", "accounts.google.com", "/o/oauth2/v2/auth"),
+        )
+        self.assertEqual(headers["set-cookie"].split(";", 1)[0], cookie)
+
+    def test_exact_host_origin_and_session_csrf_are_required(self) -> None:
+        host_status, host_headers, host_body = self.request(
+            "GET",
+            "/api/integrations",
+            headers={
+                "Host": "attacker.example",
+                "X-Forwarded-Host": "127.0.0.1:8080",
+            },
+        )
+        self.assertEqual(host_status, 421)
+        self.assertEqual(json.loads(host_body)["canonical_origin"], self.config.public_origin)
+        self.assertEqual(host_headers["cache-control"], "no-store, private")
+
+        cookie, csrf_token = self.session()
+        form = urlencode({"csrf_token": csrf_token}).encode("ascii")
+        wrong_origin, _, _ = self.request(
+            "POST",
+            "/api/integrations/google/authorize",
+            headers={
+                "Host": "127.0.0.1:8080",
+                "Origin": "http://localhost:8080",
+                "Cookie": cookie,
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
+            body=form,
+        )
+        self.assertEqual(wrong_origin, 403)
+
+        wrong_csrf, _, _ = self.request(
+            "POST",
+            "/api/integrations/google/authorize",
+            headers={
+                "Host": "127.0.0.1:8080",
+                "Origin": self.config.public_origin,
+                "Cookie": cookie,
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
+            body=urlencode({"csrf_token": "not-the-session-token"}).encode("ascii"),
+        )
+        self.assertEqual(wrong_csrf, 403)
+
+        missing_client, headers, _ = self.request(
+            "POST",
+            "/api/integrations/google/authorize",
+            headers={
+                "Host": "127.0.0.1:8080",
+                "Origin": self.config.public_origin,
+                "Cookie": cookie,
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
+            body=form,
+        )
+        self.assertEqual(missing_client, 303)
+        self.assertEqual(headers["location"], "http://127.0.0.1:8080/integrations?result=client_config_missing")
+
+    def test_callback_discards_sensitive_query_and_mutations_require_csrf(self) -> None:
+        callback_status, callback_headers, callback_body = self.request(
+            "GET",
+            "/api/integrations/google/callback?state=one-time-state&code=secret-auth-code",
+        )
+        self.assertEqual(callback_status, 303)
+        self.assertEqual(
+            callback_headers["location"],
+            "http://127.0.0.1:8080/integrations?result=browser_session_missing",
+        )
+        self.assertEqual(callback_headers["cache-control"], "no-store, private")
+        self.assertEqual(callback_headers["referrer-policy"], "no-referrer")
+        self.assertNotIn(b"secret-auth-code", callback_body)
+
+        cookie, _ = self.session()
+        account_id = str(uuid.uuid4())
+        deletion_status, _, _ = self.request(
+            "DELETE",
+            f"/api/integrations/accounts/{account_id}",
+            headers={
+                "Host": "127.0.0.1:8080",
+                "Origin": self.config.public_origin,
+                "Cookie": cookie,
+            },
+        )
+        self.assertEqual(deletion_status, 403)
+
+    def test_status_dto_excludes_stored_refresh_token_and_has_no_cors_grant(self) -> None:
+        handoff_directory = self.config.key_handoff_path.parent
+        handoff_directory.mkdir(mode=0o700)
+        handoff_directory.chmod(0o700)
+        key = os.urandom(32)
+        receive_key(self.config.key_handoff_path, io.BytesIO(key))
+        service = self.app.state.google_accounts
+        self.assertEqual(service.key_handoff.get_key(), key)
+
+        account_id = str(uuid.uuid4())
+        authorization_id = str(uuid.uuid4())
+        credential_ref = str(uuid.uuid4())
+        account = SourceAccount(
+            id=account_id,
+            provider="google",
+            external_identity="google-subject",
+            display_name="person@example.test",
+            created_at=datetime.now(UTC),
+        )
+        authorization = GoogleAuthorization(
+            id=authorization_id,
+            account_id=account_id,
+            credential_ref=credential_ref,
+            status="connected",
+            granted_scopes=tuple(GOOGLE_SCOPES),
+        )
+        self.app.state.store.save_google_authorization(account, authorization)
+        self.app.state.credential_store.write(credential_ref, "refresh-token-not-in-sql-or-dto")
+
+        status, headers, body = self.request(
+            "GET",
+            "/api/integrations",
+            headers={"X-CoS-Request": "integrations"},
+        )
+        dto = json.loads(body)
+        self.assertEqual(status, 200)
+        self.assertNotIn("access-control-allow-origin", headers)
+        self.assertNotIn(b"refresh-token-not-in-sql-or-dto", body)
+        self.assertNotIn(b"credential_ref", body)
+        self.assertEqual(dto["accounts"][0]["display_name"], "person@example.test")
+        self.assertEqual(dto["accounts"][0]["capabilities"], ["google_calendar_read"])
+        self.assertEqual(self.app.state.store.read_snapshot(datetime.now(UTC)).calendars.availability.value, "not_configured")
+
+    def test_authorize_waiting_on_service_lock_does_not_block_other_routes(self) -> None:
+        cookie, csrf_token = self.session()
+        service = self.app.state.google_accounts
+        lock_held = threading.Event()
+        release = threading.Event()
+        lock_released = threading.Event()
+
+        def hold_lock() -> None:
+            # Stands in for a callback holding the lock during Google network I/O.
+            with service._lock:
+                lock_held.set()
+                release.wait(timeout=5)
+            lock_released.set()
+
+        holder = threading.Thread(target=hold_lock, daemon=True)
+        holder.start()
+        self.assertTrue(lock_held.wait(timeout=5))
+
+        async def scenario() -> tuple[int, bool, int]:
+            authorize = asyncio.create_task(
+                asgi_request(
+                    self.app,
+                    "POST",
+                    "/api/integrations/google/authorize",
+                    headers={
+                        "Origin": "http://127.0.0.1:8080",
+                        "Cookie": cookie,
+                        "Content-Type": "application/x-www-form-urlencoded",
+                    },
+                    body=urlencode({"csrf_token": csrf_token}).encode("ascii"),
+                )
+            )
+            await asyncio.sleep(0.1)
+            health_status, _, _ = await asgi_request(self.app, "GET", "/api/health")
+            served_while_locked = not lock_released.is_set()
+            release.set()
+            authorize_status, _, _ = await authorize
+            return health_status, served_while_locked, authorize_status
+
+        try:
+            health_status, served_while_locked, authorize_status = asyncio.run(scenario())
+        finally:
+            release.set()
+            holder.join(timeout=5)
+        self.assertEqual(health_status, 200)
+        self.assertTrue(served_while_locked)
+        self.assertEqual(authorize_status, 303)
+
+
+if __name__ == "__main__":
+    unittest.main()

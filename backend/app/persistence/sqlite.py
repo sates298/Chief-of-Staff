@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
@@ -8,6 +9,7 @@ from pathlib import Path
 from typing import Sequence
 
 from pydantic import ValidationError
+from app.domain.accounts import GoogleAuthorization, SourceAccount
 
 from app.domain.calendars import (
     AllDaySpan,
@@ -29,6 +31,8 @@ from app.domain.common import (
 )
 from app.domain.emails import EmailAddress, EmailMessage
 from app.domain.projects import Project
+
+
 from app.domain.tasks import Task
 
 
@@ -127,6 +131,29 @@ _MIGRATIONS: tuple[tuple[str, ...], ...] = (
             address TEXT NOT NULL,
             display_name TEXT,
             PRIMARY KEY (message_id, position)
+        )""",
+    ),
+    (
+        """CREATE TABLE source_accounts (
+            id TEXT PRIMARY KEY,
+            provider TEXT NOT NULL CHECK (provider = 'google'),
+            external_identity TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE (provider, external_identity)
+        )""",
+        """CREATE TABLE google_authorizations (
+            id TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL REFERENCES source_accounts(id),
+            credential_ref TEXT,
+            status TEXT NOT NULL CHECK (status IN (
+                'staging', 'connected', 'disconnected', 'disconnecting',
+                'local_delete_failed', 'reconnect_required', 'policy_blocked'
+            )),
+            granted_scopes_json TEXT NOT NULL,
+            last_error_code TEXT,
+            revocation_unconfirmed INTEGER NOT NULL CHECK (revocation_unconfirmed IN (0, 1)),
+            UNIQUE (account_id)
         )""",
     ),
 )
@@ -464,6 +491,253 @@ class SQLiteStore:
                         connection.execute("ROLLBACK")
                     raise
 
+    @staticmethod
+    def _account_authorization(
+        row: sqlite3.Row,
+    ) -> tuple[SourceAccount, GoogleAuthorization]:
+        account = SourceAccount(
+            id=row["id"],
+            provider=row["provider"],
+            external_identity=row["external_identity"],
+            display_name=row["display_name"],
+            created_at=datetime.fromisoformat(row["created_at"]),
+        )
+        authorization = GoogleAuthorization(
+            id=row["authorization_id"],
+            account_id=row["authorization_account_id"],
+            credential_ref=row["credential_ref"],
+            status=row["status"],
+            granted_scopes=tuple(json.loads(row["granted_scopes_json"])),
+            last_error_code=row["last_error_code"],
+            revocation_unconfirmed=bool(row["revocation_unconfirmed"]),
+        )
+        return account, authorization
+
+    def list_google_authorizations(
+        self,
+    ) -> tuple[tuple[SourceAccount, GoogleAuthorization], ...]:
+        self.initialize()
+        with closing(self._connect(create=False)) as database:
+            rows = database.execute(
+                """SELECT a.*, c.id AS authorization_id,
+                          c.account_id AS authorization_account_id,
+                          c.credential_ref, c.status, c.granted_scopes_json,
+                          c.last_error_code, c.revocation_unconfirmed
+                   FROM source_accounts AS a
+                   JOIN google_authorizations AS c ON c.account_id = a.id
+                   ORDER BY a.created_at, a.id"""
+            ).fetchall()
+        return tuple(self._account_authorization(row) for row in rows)
+
+    def get_google_authorization(
+        self, account_id: str
+    ) -> tuple[SourceAccount, GoogleAuthorization] | None:
+        self.initialize()
+        with closing(self._connect(create=False)) as database:
+            row = database.execute(
+                """SELECT a.*, c.id AS authorization_id,
+                          c.account_id AS authorization_account_id,
+                          c.credential_ref, c.status, c.granted_scopes_json,
+                          c.last_error_code, c.revocation_unconfirmed
+                   FROM source_accounts AS a
+                   JOIN google_authorizations AS c ON c.account_id = a.id
+                   WHERE a.id = ?""",
+                (account_id,),
+            ).fetchone()
+        return self._account_authorization(row) if row is not None else None
+
+    def find_google_account(self, external_identity: str) -> SourceAccount | None:
+        self.initialize()
+        with closing(self._connect(create=False)) as database:
+            row = database.execute(
+                """SELECT * FROM source_accounts
+                   WHERE provider = 'google' AND external_identity = ?""",
+                (external_identity,),
+            ).fetchone()
+        return SourceAccount(**dict(row)) if row is not None else None
+
+    def save_google_authorization(
+        self, account: SourceAccount, authorization_value: GoogleAuthorization
+    ) -> tuple[SourceAccount, GoogleAuthorization]:
+        account_value = SourceAccount.model_validate(account)
+        authorization = GoogleAuthorization.model_validate(authorization_value)
+        if account_value.provider != "google":
+            raise ValueError("only Google account metadata is supported")
+        if account_value.id != authorization.account_id:
+            raise ValueError("authorization account reference does not match")
+        if authorization.status not in ("staging", "connected") or authorization.credential_ref is None:
+            raise ValueError("a persisted authorization requires an opaque credential reference")
+        self.initialize()
+        with closing(self._connect()) as database:
+            database.execute("BEGIN IMMEDIATE")
+            try:
+                existing_account = database.execute(
+                    """SELECT id, created_at FROM source_accounts
+                       WHERE provider = 'google' AND external_identity = ?""",
+                    (account_value.external_identity,),
+                ).fetchone()
+                if existing_account is None:
+                    database.execute(
+                        """INSERT INTO source_accounts
+                           (id, provider, external_identity, display_name, created_at)
+                           VALUES (?, 'google', ?, ?, ?)""",
+                        (
+                            account_value.id,
+                            account_value.external_identity,
+                            account_value.display_name,
+                            account_value.created_at.isoformat(),
+                        ),
+                    )
+                    stable_account_id = account_value.id
+                    created_at = account_value.created_at
+                else:
+                    stable_account_id = existing_account["id"]
+                    created_at = datetime.fromisoformat(existing_account["created_at"])
+                    database.execute(
+                        "UPDATE source_accounts SET display_name = ? WHERE id = ?",
+                        (account_value.display_name, stable_account_id),
+                    )
+                if stable_account_id != authorization.account_id:
+                    raise ValueError("Google identity resolved to a different account id")
+                existing = database.execute(
+                    """SELECT id, revocation_unconfirmed FROM google_authorizations
+                       WHERE account_id = ?""",
+                    (stable_account_id,),
+                ).fetchone()
+                stable_authorization_id = existing["id"] if existing else authorization.id
+                prior_notice = bool(existing["revocation_unconfirmed"]) if existing else False
+                database.execute(
+                    """INSERT INTO google_authorizations
+                       (id, account_id, credential_ref, status, granted_scopes_json,
+                        last_error_code, revocation_unconfirmed)
+                       VALUES (?, ?, ?, ?, ?, NULL, ?)
+                       ON CONFLICT(account_id) DO UPDATE SET
+                           credential_ref = excluded.credential_ref,
+                           status = excluded.status,
+                           granted_scopes_json = excluded.granted_scopes_json,
+                           last_error_code = NULL""",
+                    (
+                        stable_authorization_id,
+                        stable_account_id,
+                        authorization.credential_ref,
+                        authorization.status,
+                        json.dumps(list(authorization.granted_scopes), separators=(",", ":")),
+                        int(prior_notice or authorization.revocation_unconfirmed),
+                    ),
+                )
+                database.execute("COMMIT")
+            except Exception:
+                if database.in_transaction:
+                    database.execute("ROLLBACK")
+                raise
+        return (
+            account_value.model_copy(update={"id": stable_account_id, "created_at": created_at}),
+            authorization.model_copy(
+                update={"id": stable_authorization_id, "account_id": stable_account_id}
+            ),
+        )
+
+    def complete_google_authorization(self, account_id: str) -> None:
+        self.initialize()
+        with closing(self._connect()) as database:
+            cursor = database.execute(
+                """UPDATE google_authorizations SET status = 'connected',
+                   last_error_code = NULL
+                   WHERE account_id = ? AND status = 'staging'
+                   AND credential_ref IS NOT NULL""",
+                (account_id,),
+            )
+            if cursor.rowcount != 1:
+                raise KeyError("Google authorization is not staged")
+
+    def mark_google_authorization_error(
+        self, account_id: str, error_code: str, status: str | None = None
+    ) -> None:
+        self.initialize()
+        with closing(self._connect()) as database:
+            if status is None:
+                cursor = database.execute(
+                    "UPDATE google_authorizations SET last_error_code = ? WHERE account_id = ?",
+                    (error_code, account_id),
+                )
+            else:
+                cursor = database.execute(
+                    """UPDATE google_authorizations SET last_error_code = ?, status = ?
+                       WHERE account_id = ?""",
+                    (error_code, status, account_id),
+                )
+            if cursor.rowcount != 1:
+                raise KeyError("Google authorization does not exist")
+
+    def begin_google_disconnect(self, account_id: str) -> GoogleAuthorization | None:
+        self.initialize()
+        with closing(self._connect()) as database:
+            database.execute("BEGIN IMMEDIATE")
+            try:
+                row = database.execute(
+                    "SELECT * FROM google_authorizations WHERE account_id = ?",
+                    (account_id,),
+                ).fetchone()
+                if row is None:
+                    database.execute("ROLLBACK")
+                    return None
+                if row["status"] == "disconnected" and row["credential_ref"] is None:
+                    database.execute("COMMIT")
+                    return GoogleAuthorization(
+                        id=row["id"],
+                        account_id=row["account_id"],
+                        credential_ref=None,
+                        status="disconnected",
+                        granted_scopes=tuple(json.loads(row["granted_scopes_json"])),
+                        last_error_code=row["last_error_code"],
+                        revocation_unconfirmed=bool(row["revocation_unconfirmed"]),
+                    )
+                database.execute(
+                    """UPDATE google_authorizations SET status = 'disconnecting',
+                       last_error_code = NULL WHERE account_id = ?""",
+                    (account_id,),
+                )
+                database.execute("COMMIT")
+            except Exception:
+                if database.in_transaction:
+                    database.execute("ROLLBACK")
+                raise
+        return GoogleAuthorization(
+            id=row["id"],
+            account_id=row["account_id"],
+            credential_ref=row["credential_ref"],
+            status="disconnecting",
+            granted_scopes=tuple(json.loads(row["granted_scopes_json"])),
+            last_error_code=None,
+            revocation_unconfirmed=bool(row["revocation_unconfirmed"]),
+        )
+
+    def finish_google_disconnect(
+        self, account_id: str, *, revocation_unconfirmed: bool
+    ) -> None:
+        self.initialize()
+        with closing(self._connect()) as database:
+            cursor = database.execute(
+                """UPDATE google_authorizations SET credential_ref = NULL,
+                   status = 'disconnected', granted_scopes_json = '[]',
+                   last_error_code = NULL, revocation_unconfirmed = ?
+                   WHERE account_id = ? AND status = 'disconnecting'""",
+                (int(revocation_unconfirmed), account_id),
+            )
+            if cursor.rowcount != 1:
+                raise KeyError("Google authorization is not disconnecting")
+
+    def fail_google_local_delete(self, account_id: str) -> None:
+        self.initialize()
+        with closing(self._connect()) as database:
+            cursor = database.execute(
+                """UPDATE google_authorizations SET status = 'local_delete_failed',
+                   last_error_code = 'local_delete_failed' WHERE account_id = ?""",
+                (account_id,),
+            )
+            if cursor.rowcount != 1:
+                raise KeyError("Google authorization does not exist")
+
     def write_projects(self, projects: Sequence[Project]) -> None:
         values = [Project.model_validate(project) for project in projects]
         if not values:
@@ -781,3 +1055,4 @@ class SQLiteStore:
             ),
             projects=tuple(projects),
         )
+

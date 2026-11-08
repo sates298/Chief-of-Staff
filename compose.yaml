@@ -4,8 +4,14 @@ services:
     environment:
       COS_SQLITE_PATH: ${COS_SQLITE_PATH:-/data/daily-brief.sqlite3}
       COS_TIMEZONE: ${COS_TIMEZONE:-Europe/Warsaw}
+      COS_CREDENTIAL_DIRECTORY: /var/lib/cos-secrets/credentials
+      COS_KEY_HANDOFF_PATH: /run/cos-key/unlock.key
+      COS_PUBLIC_ORIGIN: "${COS_PUBLIC_ORIGIN:-http://127.0.0.1:${FRONTEND_PORT:-8080}}"
     volumes:
       - cos_data:/data
+      - cos_credentials:/var/lib/cos-secrets
+    tmpfs:
+      - /run/cos-key:rw,noexec,nosuid,nodev,size=64k,mode=0700,uid=1000,gid=1000
     ports:
       - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
     healthcheck:
@@ -28,4 +34,5 @@ services:
       retries: 3
       start_period: 10s
 volumes:
+  cos_credentials:
   cos_data:
