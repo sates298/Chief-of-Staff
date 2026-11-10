@@ -11,9 +11,20 @@ const task = (
   id: string,
   title: string,
   status: string,
-  projectId: string,
+  projectId: string | null,
   badges: Badge[],
-): DisplayTask => ({ id, title, status, projectId, sourceLabel: "Lista przykładowa", badges });
+  blocked = false,
+  priority: "low" | "normal" | "high" | null = null,
+): DisplayTask => ({
+  id,
+  title,
+  status,
+  projectId,
+  sourceLabel: "Lista przykładowa",
+  blocked,
+  priority,
+  badges,
+});
 export const sample: BriefPresentation = {
   date: "2026-11-07",
   timezone: "Europe/Warsaw",
@@ -70,6 +81,15 @@ export const sample: BriefPresentation = {
         task("sample-task-07", "Uporządkować zdjęcia", "Otwarte", "project-personal", [
           badge("opportunity", "W domu · bez terminu"),
         ]),
+        task(
+          "sample-task-10",
+          "Uzgodnić dostępność środowiska",
+          "Backlog",
+          null,
+          [badge("blocked", "Zablokowane"), badge("priority", "Priorytet: Wysoki")],
+          true,
+          "high",
+        ),
       ],
       future: [
         task("sample-task-08", "Demo Boreal", "Do zrobienia", "project-boreal", [

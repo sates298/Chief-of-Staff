@@ -13,7 +13,9 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import uuid
 
 from app.config import AppConfig
+from app.domain.common import SourcePhase, SourceRef, SourceState, entity_id
 from app.domain.accounts import GoogleAuthorization, SourceAccount
+from app.domain.tasks import Task, TaskStatus
 from app.integrations.google_auth import GOOGLE_SCOPES
 from app.main import create_app
 from app.security.google_accounts import MAX_BROWSER_SESSIONS
@@ -406,6 +408,199 @@ class IntegrationAPITests(unittest.TestCase):
         self.assertEqual(health_status, 200)
         self.assertTrue(served_while_locked)
         self.assertEqual(authorize_status, 303)
+
+    def test_task_details_are_private_persisted_and_excluded_from_daily_brief(self) -> None:
+        source = SourceRef(
+            account_id="fixture-source",
+            resource_kind="task",
+            namespace="tasknotes",
+            external_id="task.md",
+            source_url="https://untrusted.example/task.md",
+        )
+        task = Task(
+            id=entity_id(source),
+            source=source,
+            title="Synthetic task",
+            description="Synthetic private description.",
+            status=TaskStatus.TODO,
+            source_priority="none",
+            source_collection_ref="fixture-scope",
+        )
+        now = datetime.now(UTC)
+        state = SourceState(
+            connection_id="tasknotes:fixture-source",
+            account_id="fixture-source",
+            capability="tasks",
+            scope="fixture-scope",
+            phase=SourcePhase.READY,
+            last_attempt_at=now,
+            last_success_at=now,
+        )
+        self.app.state.store.write_tasks([task], [state])
+
+        detail_status, detail_headers, detail_body = self.request("GET", f"/api/tasks/{task.id}")
+        self.assertEqual(detail_status, 200)
+        self.assertEqual(detail_headers["cache-control"], "no-store, private")
+        self.assertEqual(detail_headers["referrer-policy"], "no-referrer")
+        detail = json.loads(detail_body)
+        self.assertEqual(detail["description"], "Synthetic private description.")
+        self.assertIsNone(detail["task"]["priority"])
+        self.assertEqual(detail["task"]["source_priority"], "none")
+        self.assertIsNone(detail["task"]["source"]["source_url"])
+
+        brief_status, _, brief_body = self.request("GET", "/api/daily-brief")
+        self.assertEqual(brief_status, 200)
+        self.assertNotIn(b"Synthetic private description.", brief_body)
+
+        hostile_host, _, _ = self.request(
+            "GET",
+            f"/api/tasks/{task.id}",
+            headers={"Host": "attacker.example"},
+        )
+        hostile_origin, _, _ = self.request(
+            "GET",
+            f"/api/tasks/{task.id}",
+            headers={"Origin": "https://attacker.example"},
+        )
+        invalid_id, _, _ = self.request("GET", "/api/tasks/not-a-uuid")
+        self.assertEqual(hostile_host, 421)
+        self.assertEqual(hostile_origin, 403)
+        self.assertEqual(invalid_id, 404)
+
+        disabled = state.model_copy(update={"phase": SourcePhase.DISABLED, "last_success_at": None})
+        self.app.state.store.write_tasks([], [disabled])
+        hidden_status, _, _ = self.request("GET", f"/api/tasks/{task.id}")
+        self.assertEqual(hidden_status, 404)
+
+    def test_tasknotes_configuration_is_opt_in_persisted_and_protected(self) -> None:
+        status, headers, body = self.request(
+            "GET",
+            "/api/integrations/tasknotes",
+            headers={"X-CoS-Request": "integrations"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["readiness"], "not_configured")
+        set_cookie = headers["set-cookie"]
+        self.assertIn("httponly", set_cookie.lower())
+        self.assertIn("samesite=strict", set_cookie.lower())
+        cookie = set_cookie.split(";", 1)[0]
+        token = json.loads(body)["csrf_token"]
+        archive_root = str(Path(self.temporary.name) / "archive")
+        configuration = {
+            "enabled": True,
+            "source_key": "fixture-source",
+            "task_root": str(Path(self.temporary.name) / "not-present"),
+            "dependency_archive_root": archive_root,
+            "dependency_archive_prefix": "Archive",
+            "archive_relative_path": None,
+            "excluded_relative_paths": [],
+            "vault_name": None,
+            "source_relative_prefix": None,
+            "installed_version": None,
+            "mappings": {
+                "status_property": "status",
+                "status_values": {
+                    "Backlog": "backlog",
+                    "Done": "done",
+                    "Blocked": "backlog",
+                },
+                "completed_status_values": ["Done"],
+                "blocked_status_values": ["Blocked"],
+                "priority_property": "priority",
+                "priority_values": {"none": None},
+            },
+        }
+        payload = json.dumps(configuration).encode("ascii")
+
+        bad_csrf, _, bad_csrf_body = self.request(
+            "PUT",
+            "/api/integrations/tasknotes",
+            headers={
+                "Origin": self.config.public_origin,
+                "Cookie": cookie,
+                "Content-Type": "application/json",
+                "X-CoS-Request": "integrations",
+                "X-CSRF-Token": "A" * 43,
+            },
+            body=payload,
+        )
+        hostile_origin, _, _ = self.request(
+            "PUT",
+            "/api/integrations/tasknotes",
+            headers={
+                "Origin": "https://attacker.example",
+                "Cookie": cookie,
+                "Content-Type": "application/json",
+                "X-CoS-Request": "integrations",
+                "X-CSRF-Token": token,
+            },
+            body=payload,
+        )
+        missing_origin, _, _ = self.request(
+            "PUT",
+            "/api/integrations/tasknotes",
+            headers={
+                "Cookie": cookie,
+                "Content-Type": "application/json",
+                "X-CoS-Request": "integrations",
+                "X-CSRF-Token": token,
+            },
+            body=payload,
+        )
+        invalid_content_type, _, _ = self.request(
+            "PUT",
+            "/api/integrations/tasknotes",
+            headers={
+                "Origin": self.config.public_origin,
+                "Cookie": cookie,
+                "Content-Type": "text/plain",
+                "X-CoS-Request": "integrations",
+                "X-CSRF-Token": token,
+            },
+            body=payload,
+        )
+        self.assertEqual(bad_csrf, 403)
+        self.assertEqual(json.loads(bad_csrf_body)["error"], "csrf_rejected")
+        self.assertEqual(hostile_origin, 403)
+        self.assertEqual(missing_origin, 403)
+        self.assertEqual(invalid_content_type, 422)
+
+        saved, saved_headers, saved_body = self.request(
+            "PUT",
+            "/api/integrations/tasknotes",
+            headers={
+                "Origin": self.config.public_origin,
+                "Cookie": cookie,
+                "Content-Type": "application/json",
+                "X-CoS-Request": "integrations",
+                "X-CSRF-Token": token,
+            },
+            body=payload,
+        )
+        self.assertEqual(saved, 200)
+        self.assertEqual(saved_headers["cache-control"], "no-store, private")
+        saved_status = json.loads(saved_body)
+        self.assertEqual(saved_status["readiness"], "configuration_incomplete")
+        self.assertEqual(
+            saved_status["configuration"]["dependency_archive_root"],
+            archive_root,
+        )
+        self.assertEqual(
+            saved_status["configuration"]["dependency_archive_prefix"],
+            "Archive",
+        )
+        self.assertIsNone(
+            saved_status["configuration"]["mappings"]["priority_values"]["none"]
+        )
+        self.assertEqual(
+            saved_status["configuration"]["mappings"]["blocked_status_values"],
+            ["Blocked"],
+        )
+        stored = self.app.state.store.tasknotes_configuration()
+        assert stored is not None
+        self.assertTrue(stored.configuration.enabled)
+        self.assertEqual(stored.configuration.source_key, "fixture-source")
+        self.assertFalse(stored.configuration.has_required_mappings)
 
 
 if __name__ == "__main__":

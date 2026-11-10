@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 from app.config import AppConfig
 from app.domain.calendars import AllDaySpan, event_overlaps_local_day, local_day_bounds
 from app.domain.common import Availability, SourcePhase, SourceState
-from app.domain.tasks import Task
+from app.domain.tasks import Task, TaskPriority, TaskStatus
 from app.daily_brief.models import (
     ChangesData,
     DailyBrief,
@@ -131,11 +131,117 @@ def _task_item(task: Task) -> TaskItem:
         source=task.source,
         title=task.title,
         status=task.status,
+        source_status=task.source_status,
+        blocked=task.blocked,
+        priority=task.priority,
         deadline=task.deadline,
         planned_for=task.planned_for,
         opportunity_for=task.opportunity_for,
         project_id=task.project_id,
     )
+
+
+def _priority_order(priority: TaskPriority | None) -> int:
+    return {
+        TaskPriority.HIGH: 0,
+        TaskPriority.NORMAL: 1,
+        TaskPriority.LOW: 2,
+        None: 3,
+    }[priority]
+
+
+def _deadline_local(
+    task: Task, timezone: str | None
+) -> tuple[date | None, int]:
+    if task.deadline is None:
+        return None, -1
+    if task.deadline.kind == "date":
+        return task.deadline.value, -1
+    instant = task.deadline.value.astimezone(
+        ZoneInfo(timezone) if timezone is not None else UTC
+    )
+    return instant.date(), instant.hour * 3600 + instant.minute * 60 + instant.second
+
+
+def _task_groups(
+    tasks: list[Task], local_day: date | None, timezone: str | None
+) -> tuple[list[Task], list[Task], list[Task], list[Task]]:
+    today: list[Task] = []
+    optional: list[Task] = []
+    future: list[Task] = []
+    pending_rules: list[Task] = []
+    horizon = local_day + timedelta(days=7) if local_day is not None else None
+
+    for task in tasks:
+        if task.status in (TaskStatus.DONE, TaskStatus.CANCELED):
+            continue
+        if task.status == TaskStatus.UNKNOWN:
+            pending_rules.append(task)
+            continue
+        deadline_day, _ = _deadline_local(task, timezone)
+        if task.status == TaskStatus.IN_PROGRESS:
+            today.append(task)
+        elif local_day is None and task.deadline is not None:
+            pending_rules.append(task)
+        elif deadline_day is not None and local_day is not None and deadline_day <= local_day:
+            today.append(task)
+        elif task.status == TaskStatus.TODO and task.deadline is None:
+            optional.append(task)
+        elif (
+            deadline_day is not None
+            and local_day is not None
+            and horizon is not None
+            and local_day < deadline_day <= horizon
+        ):
+            future.append(task)
+
+    def deadline_order(task: Task) -> tuple[int, int]:
+        day, seconds = _deadline_local(task, timezone)
+        return (day.toordinal(), seconds) if day is not None else (date.max.toordinal(), -1)
+
+    today.sort(
+        key=lambda task: (
+            0
+            if _deadline_local(task, timezone)[0] is not None
+            and local_day is not None
+            and _deadline_local(task, timezone)[0] <= local_day
+            else 1,
+            *deadline_order(task),
+            _priority_order(task.priority),
+            task.id,
+        )
+    )
+    optional.sort(key=lambda task: (_priority_order(task.priority), task.id))
+    future.sort(
+        key=lambda task: (
+            *deadline_order(task),
+            _priority_order(task.priority),
+            task.id,
+        )
+    )
+    pending_rules.sort(key=lambda task: task.id)
+    return today, optional, future, pending_rules
+
+
+def _task_metric(
+    availability: Availability,
+    stale: bool,
+    today: list[TaskItem],
+    pending_rules: list[TaskItem],
+) -> Metric:
+    if pending_rules:
+        return Metric(
+            value=None,
+            availability=Availability.PARTIAL
+            if availability in (Availability.READY, Availability.PARTIAL)
+            else availability,
+            stale=stale,
+        )
+    value = len({task.id for task in today}) if availability in (
+        Availability.READY,
+        Availability.PARTIAL,
+    ) else None
+    return Metric(value=value, availability=availability, stale=stale)
 
 
 def _timeline_items(
@@ -207,12 +313,24 @@ def compose_daily_brief(config: AppConfig, store: SQLiteStore) -> DailyBrief:
     timezone = config.timezone
     local_day = captured_at.astimezone(ZoneInfo(timezone)).date() if timezone else None
 
-    tasks = [_task_item(task) for task in snapshot.tasks.items]
-    task_has_items = bool(tasks)
-    task_availability = _section_availability(
-        snapshot.tasks.availability, task_has_items
+    today_tasks, optional_tasks, future_tasks, pending_rule_tasks = _task_groups(
+        snapshot.tasks.items, local_day, timezone
     )
-    task_reason = ReasonCode.TASK_RULES_NOT_CONFIGURED if task_has_items else None
+    today = [_task_item(task) for task in today_tasks]
+    optional = [_task_item(task) for task in optional_tasks]
+    future = [_task_item(task) for task in future_tasks]
+    pending_rules = [_task_item(task) for task in pending_rule_tasks]
+    task_has_items = bool(snapshot.tasks.items)
+    task_availability = snapshot.tasks.availability
+    if pending_rules and task_availability == Availability.READY:
+        task_availability = Availability.PARTIAL
+    task_reason = (
+        ReasonCode.TASK_RULES_NOT_CONFIGURED
+        if any(task.status == TaskStatus.UNKNOWN for task in pending_rule_tasks)
+        else ReasonCode.TIMEZONE_REQUIRED
+        if pending_rule_tasks and timezone is None
+        else None
+    )
 
     timeline = (
         _timeline_items(snapshot, local_day, timezone)
@@ -246,10 +364,11 @@ def compose_daily_brief(config: AppConfig, store: SQLiteStore) -> DailyBrief:
         else None
     )
 
-    task_metric = _rule_metric(
-        snapshot.tasks.availability,
+    task_metric = _task_metric(
+        task_availability,
         _stale(snapshot.tasks.source_states),
-        task_has_items,
+        today,
+        pending_rules,
     )
     meeting_metric = _rule_metric(
         timeline_availability,
@@ -310,7 +429,12 @@ def compose_daily_brief(config: AppConfig, store: SQLiteStore) -> DailyBrief:
             reason_code=timeline_reason,
         ),
         tasks=Section(
-            data=TaskSectionData(today=[], optional=[], future=[], pending_rules=tasks),
+            data=TaskSectionData(
+                today=today,
+                optional=optional,
+                future=future,
+                pending_rules=pending_rules,
+            ),
             availability=task_availability,
             stale=_stale(snapshot.tasks.source_states),
             reason_code=task_reason,

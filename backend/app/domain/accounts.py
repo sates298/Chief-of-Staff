@@ -8,7 +8,7 @@ from pydantic import field_validator
 from app.domain.common import StrictModel, _nonblank
 
 
-Provider = Literal["google"]
+Provider = Literal["google", "tasknotes"]
 AuthorizationStatus = Literal[
     "staging",
     "connected",

@@ -3,9 +3,11 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from pydantic import BaseModel, ConfigDict, field_validator
+
+from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
 _DEFAULT_TIMEZONE = "Europe/Warsaw"
 _SUPPORTED_ENV = {
@@ -14,6 +16,9 @@ _SUPPORTED_ENV = {
     "COS_CREDENTIAL_DIRECTORY",
     "COS_KEY_HANDOFF_PATH",
     "COS_PUBLIC_ORIGIN",
+    "COS_TASKNOTES_RUNTIME",
+    "COS_TASKNOTES_MOUNTED_HOST_PATH",
+    "COS_TASKNOTES_MOUNTED_ARCHIVE_HOST_PATH",
 }
 
 
@@ -26,6 +31,9 @@ class AppConfig(BaseModel):
     key_handoff_path: Path = Path("/run/cos-key/unlock.key")
     oauth_client_path: Path = Path("/run/secrets/google_oauth_client")
     public_origin: str = "http://127.0.0.1:8080"
+    tasknotes_runtime: Literal["host", "docker"] = "host"
+    tasknotes_mounted_host_path: Path | None = None
+    tasknotes_mounted_archive_host_path: Path | None = None
 
     @field_validator("sqlite_path", mode="before")
     @classmethod
@@ -50,6 +58,34 @@ class AppConfig(BaseModel):
         if isinstance(value, str) and not value.strip():
             raise ValueError("credential paths must not be blank")
         return value
+
+    @field_validator(
+        "tasknotes_mounted_host_path",
+        "tasknotes_mounted_archive_host_path",
+        mode="before",
+    )
+    @classmethod
+    def tasknotes_mount_paths_are_absolute(cls, value: object) -> object:
+        if value is None:
+            return None
+        if not isinstance(value, (str, Path)):
+            raise ValueError("TaskNotes mounted host path must be absolute")
+        path = Path(value)
+        if not str(path).strip() or not path.is_absolute() or "\x00" in str(path):
+            raise ValueError("TaskNotes mounted host path must be absolute")
+        return path
+
+    @model_validator(mode="after")
+    def docker_mount_metadata_is_consistent(self) -> "AppConfig":
+        if (
+            self.tasknotes_runtime != "docker"
+            and (
+                self.tasknotes_mounted_host_path is not None
+                or self.tasknotes_mounted_archive_host_path is not None
+            )
+        ):
+            raise ValueError("TaskNotes mount metadata is only valid in Docker runtime")
+        return self
 
     @field_validator("public_origin")
     @classmethod
@@ -78,7 +114,7 @@ class AppConfig(BaseModel):
 
 
 def load_config(environ: Mapping[str, str] | None = None) -> AppConfig:
-    """Load the supported COS environment settings; reject ignored COS options."""
+    """Load supported COS settings and reject ignored COS options."""
     values = os.environ if environ is None else environ
     unsupported = sorted(
         key for key in values if key.startswith("COS_") and key not in _SUPPORTED_ENV
@@ -96,4 +132,9 @@ def load_config(environ: Mapping[str, str] | None = None) -> AppConfig:
             "COS_KEY_HANDOFF_PATH", "/run/cos-key/unlock.key"
         ),
         public_origin=values.get("COS_PUBLIC_ORIGIN") or "http://127.0.0.1:8080",
+        tasknotes_runtime=values.get("COS_TASKNOTES_RUNTIME", "host"),
+        tasknotes_mounted_host_path=values.get("COS_TASKNOTES_MOUNTED_HOST_PATH"),
+        tasknotes_mounted_archive_host_path=values.get(
+            "COS_TASKNOTES_MOUNTED_ARCHIVE_HOST_PATH"
+        ),
     )

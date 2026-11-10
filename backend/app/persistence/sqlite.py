@@ -4,9 +4,10 @@ import json
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Sequence
+from uuid import NAMESPACE_URL, uuid5
 
 from pydantic import ValidationError
 from app.domain.accounts import GoogleAuthorization, SourceAccount
@@ -31,9 +32,44 @@ from app.domain.common import (
 )
 from app.domain.emails import EmailAddress, EmailMessage
 from app.domain.projects import Project
+from app.domain.tasknotes import TaskNotesConfiguration
+from app.domain.tasks import Task, TaskPriority, TaskProjectMapping
 
 
-from app.domain.tasks import Task
+TASK_FRESHNESS_SECONDS = 60
+
+
+def _tasknotes_selection(configuration: TaskNotesConfiguration) -> dict[str, object]:
+    mappings = configuration.mappings
+    recognition: dict[str, object] = {"method": mappings.task_detection_method}
+    if mappings.task_detection_method == "tag":
+        recognition.update(
+            {"tag": mappings.task_tag, "tags_property": mappings.tags_property}
+        )
+    elif mappings.task_detection_method == "property":
+        recognition.update(
+            {
+                "marker_property": mappings.task_marker_property,
+                "marker_value": mappings.task_marker_value,
+            }
+        )
+    return {
+        "source_key": configuration.source_key,
+        "task_root": configuration.task_root,
+        "archive_relative_path": configuration.archive_relative_path,
+        "excluded_relative_paths": sorted(configuration.excluded_relative_paths),
+        "recognition": recognition,
+    }
+
+
+def _tasknotes_scope_id(configuration: TaskNotesConfiguration) -> str:
+    selection = json.dumps(
+        _tasknotes_selection(configuration),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return str(uuid5(NAMESPACE_URL, f"tasknotes-scope:{selection}"))
 
 
 _MIGRATIONS: tuple[tuple[str, ...], ...] = (
@@ -156,7 +192,68 @@ _MIGRATIONS: tuple[tuple[str, ...], ...] = (
             UNIQUE (account_id)
         )""",
     ),
+    (
+        """ALTER TABLE task_records ADD COLUMN blocked INTEGER NOT NULL
+           DEFAULT 0 CHECK (blocked IN (0, 1))""",
+        """ALTER TABLE task_records ADD COLUMN priority TEXT
+           CHECK (priority IN ('low', 'normal', 'high'))""",
+        "ALTER TABLE task_records ADD COLUMN source_priority TEXT",
+        "ALTER TABLE task_records ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'",
+        "ALTER TABLE task_records ADD COLUMN source_created_at TEXT",
+        "ALTER TABLE task_records ADD COLUMN source_location TEXT",
+        """CREATE TABLE task_bodies (
+            task_id TEXT PRIMARY KEY REFERENCES task_records(id) ON DELETE CASCADE,
+            description TEXT NOT NULL
+        )""",
+        """CREATE TABLE task_project_mappings (
+            account_id TEXT NOT NULL,
+            namespace TEXT NOT NULL,
+            external_ref TEXT NOT NULL,
+            project_id TEXT NOT NULL REFERENCES projects(id),
+            PRIMARY KEY (account_id, namespace, external_ref)
+        )""",
+        """CREATE TABLE tasknotes_configuration (
+            singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
+            configuration_json TEXT NOT NULL,
+            scope_id TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )""",
+        """CREATE TABLE source_accounts_expanded (
+            id TEXT PRIMARY KEY,
+            provider TEXT NOT NULL CHECK (provider IN ('google', 'tasknotes')),
+            external_identity TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE (provider, external_identity)
+        )""",
+        """INSERT INTO source_accounts_expanded
+           SELECT id, provider, external_identity, display_name, created_at
+           FROM source_accounts""",
+        """CREATE TABLE google_authorizations_expanded (
+            id TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL REFERENCES source_accounts_expanded(id),
+            credential_ref TEXT,
+            status TEXT NOT NULL CHECK (status IN (
+                'staging', 'connected', 'disconnected', 'disconnecting',
+                'local_delete_failed', 'reconnect_required', 'policy_blocked'
+            )),
+            granted_scopes_json TEXT NOT NULL,
+            last_error_code TEXT,
+            revocation_unconfirmed INTEGER NOT NULL CHECK (revocation_unconfirmed IN (0, 1)),
+            UNIQUE (account_id)
+        )""",
+        """INSERT INTO google_authorizations_expanded
+           SELECT id, account_id, credential_ref, status, granted_scopes_json,
+                  last_error_code, revocation_unconfirmed
+           FROM google_authorizations""",
+        "DROP TABLE google_authorizations",
+        "DROP TABLE source_accounts",
+        "ALTER TABLE source_accounts_expanded RENAME TO source_accounts",
+        "ALTER TABLE google_authorizations_expanded RENAME TO google_authorizations",
+    ),
 )
+
+SCHEMA_VERSION = len(_MIGRATIONS)
 
 
 @dataclass(frozen=True)
@@ -167,6 +264,21 @@ class SQLiteSnapshot:
     emails: DomainSnapshot[EmailMessage]
     projects: tuple[Project, ...]
 
+
+
+@dataclass(frozen=True)
+class TaskDetailSnapshot:
+    task: Task
+    description: str | None
+    project: Project | None
+    source_state: SourceState | None
+
+
+@dataclass(frozen=True)
+class StoredTaskNotesConfiguration:
+    configuration: TaskNotesConfiguration
+    scope_id: str
+    updated_at: datetime
 
 def _timestamp(value: datetime | None) -> str | None:
     return value.astimezone(UTC).isoformat() if value is not None else None
@@ -251,6 +363,15 @@ def _state(row: sqlite3.Row) -> SourceState:
         stale=bool(row["stale"]),
         error_code=row["error_code"],
     )
+
+
+def _task_state_freshness(state: SourceState, snapshot_at: datetime) -> SourceState:
+    if (
+        state.last_success_at is not None
+        and snapshot_at - state.last_success_at >= timedelta(seconds=TASK_FRESHNESS_SECONDS)
+    ):
+        return state.model_copy(update={"stale": True})
+    return state
 
 
 def _availability(states: Sequence[SourceState]) -> Availability:
@@ -342,25 +463,92 @@ def _upsert_states(connection: sqlite3.Connection, states: Sequence[SourceState]
         )
 
 
-def _read_tasks(connection: sqlite3.Connection) -> list[Task]:
+def _task_from_row(row: sqlite3.Row) -> Task:
+    return Task(
+        id=row["id"],
+        source=_source(row),
+        title=row["title"],
+        status=row["status"],
+        source_status=row["source_status"],
+        blocked=bool(row["blocked"]),
+        priority=TaskPriority(row["priority"]) if row["priority"] is not None else None,
+        source_priority=row["source_priority"],
+        deadline=_temporal_value(row["deadline_kind"], row["deadline_value"]),
+        planned_for=_date(row["planned_for"]),
+        opportunity_for=_date(row["opportunity_for"]),
+        project_id=row["project_id"],
+        source_collection_ref=row["source_collection_ref"],
+        source_location=row["source_location"],
+        tags=json.loads(row["tags_json"]),
+        source_created_at=_parse_datetime(row["source_created_at"]),
+        source_updated_at=_parse_datetime(row["source_updated_at"]),
+    )
 
+
+def _read_tasks(connection: sqlite3.Connection) -> list[Task]:
     rows = connection.execute("SELECT * FROM task_records ORDER BY id").fetchall()
-    return [
-        Task(
-            id=row["id"],
-            source=_source(row),
-            title=row["title"],
-            status=row["status"],
-            source_status=row["source_status"],
-            deadline=_temporal_value(row["deadline_kind"], row["deadline_value"]),
-            planned_for=_date(row["planned_for"]),
-            opportunity_for=_date(row["opportunity_for"]),
-            project_id=row["project_id"],
-            source_collection_ref=row["source_collection_ref"],
-            source_updated_at=_parse_datetime(row["source_updated_at"]),
+    return [_task_from_row(row) for row in rows]
+
+
+def _upsert_task(
+    connection: sqlite3.Connection,
+    task: Task,
+    *,
+    replace_body: bool,
+) -> None:
+    deadline_kind, deadline_value = _temporal_columns(task.deadline)
+    connection.execute(
+        """INSERT INTO task_records (
+            id, account_id, resource_kind, namespace, external_id, source_url,
+            title, status, source_status, deadline_kind, deadline_value,
+            planned_for, opportunity_for, project_id, source_collection_ref,
+            source_updated_at, blocked, priority, source_priority, tags_json,
+            source_created_at, source_location
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(account_id, resource_kind, namespace, external_id)
+        DO UPDATE SET id=excluded.id, source_url=excluded.source_url,
+            title=excluded.title, status=excluded.status,
+            source_status=excluded.source_status,
+            deadline_kind=excluded.deadline_kind,
+            deadline_value=excluded.deadline_value,
+            planned_for=excluded.planned_for,
+            opportunity_for=excluded.opportunity_for,
+            project_id=excluded.project_id,
+            source_collection_ref=excluded.source_collection_ref,
+            source_updated_at=excluded.source_updated_at,
+            blocked=excluded.blocked, priority=excluded.priority,
+            source_priority=excluded.source_priority, tags_json=excluded.tags_json,
+            source_created_at=excluded.source_created_at,
+            source_location=excluded.source_location""",
+        (
+            task.id,
+            *_source_values(task.source),
+            task.title,
+            task.status.value,
+            task.source_status,
+            deadline_kind,
+            deadline_value,
+            task.planned_for.isoformat() if task.planned_for else None,
+            task.opportunity_for.isoformat() if task.opportunity_for else None,
+            task.project_id,
+            task.source_collection_ref,
+            _timestamp(task.source_updated_at),
+            int(task.blocked),
+            task.priority.value if task.priority else None,
+            task.source_priority,
+            json.dumps(task.tags, ensure_ascii=False, separators=(",", ":")),
+            _timestamp(task.source_created_at),
+            task.source_location,
+        ),
+    )
+    if task.description is not None:
+        connection.execute(
+            """INSERT INTO task_bodies (task_id, description) VALUES (?, ?)
+               ON CONFLICT(task_id) DO UPDATE SET description=excluded.description""",
+            (task.id, task.description),
         )
-        for row in rows
-    ]
+    elif replace_body:
+        connection.execute("DELETE FROM task_bodies WHERE task_id = ?", (task.id,))
 
 
 def _read_calendars(connection: sqlite3.Connection) -> list[Calendar]:
@@ -771,46 +959,117 @@ class SQLiteStore:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 for task in values:
-                    deadline_kind, deadline_value = _temporal_columns(task.deadline)
-                    connection.execute(
-                        """INSERT INTO task_records (
-                            id, account_id, resource_kind, namespace, external_id,
-                            source_url, title, status, source_status, deadline_kind,
-                            deadline_value, planned_for, opportunity_for, project_id,
-                            source_collection_ref, source_updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(account_id, resource_kind, namespace, external_id)
-                        DO UPDATE SET id=excluded.id, source_url=excluded.source_url,
-                            title=excluded.title, status=excluded.status,
-                            source_status=excluded.source_status,
-                            deadline_kind=excluded.deadline_kind,
-                            deadline_value=excluded.deadline_value,
-                            planned_for=excluded.planned_for,
-                            opportunity_for=excluded.opportunity_for,
-                            project_id=excluded.project_id,
-                            source_collection_ref=excluded.source_collection_ref,
-                            source_updated_at=excluded.source_updated_at""",
-                        (
-                            task.id,
-                            *_source_values(task.source),
-                            task.title,
-                            task.status.value,
-                            task.source_status,
-                            deadline_kind,
-                            deadline_value,
-                            task.planned_for.isoformat() if task.planned_for else None,
-                            task.opportunity_for.isoformat() if task.opportunity_for else None,
-                            task.project_id,
-                            task.source_collection_ref,
-                            _timestamp(task.source_updated_at),
-                        ),
-                    )
+                    _upsert_task(connection, task, replace_body=False)
                 _upsert_states(connection, states)
                 connection.execute("COMMIT")
             except Exception:
                 connection.execute("ROLLBACK")
                 raise
 
+    def reconcile_tasks(
+        self,
+        tasks: Sequence[Task],
+        projects: Sequence[Project],
+        project_mappings: Sequence[TaskProjectMapping],
+        source_states: Sequence[SourceState],
+        *,
+        account_id: str,
+        namespace: str,
+        scope: str,
+        complete: bool,
+    ) -> None:
+        task_values = [Task.model_validate(value) for value in tasks]
+        project_values = [Project.model_validate(value) for value in projects]
+        mapping_values = [TaskProjectMapping.model_validate(value) for value in project_mappings]
+        states = _validate_states(source_states, "tasks", {(account_id, scope)})
+        if len(states) != 1 or (states[0].account_id, states[0].scope) != (account_id, scope):
+            raise ValueError("task reconciliation requires exactly one matching source state")
+        if complete:
+            if states[0].phase != SourcePhase.READY or states[0].last_success_at is None:
+                raise ValueError("complete task reconciliation requires a successful source state")
+            if any(
+                task.source.account_id != account_id
+                or task.source.namespace != namespace
+                or _record_scope(task) != scope
+                for task in task_values
+            ):
+                raise ValueError("task records must belong to the reconciled source scope")
+            if len({task.source.external_id for task in task_values}) != len(task_values):
+                raise ValueError("duplicate task identity in complete source scope")
+            if any(
+                mapping.account_id != account_id or mapping.namespace != namespace
+                for mapping in mapping_values
+            ):
+                raise ValueError("project mappings must belong to the reconciled source")
+        elif task_values or project_values or mapping_values:
+            raise ValueError("incomplete task reads cannot write source records")
+        elif states[0].phase == SourcePhase.READY:
+            raise ValueError("incomplete task reads cannot advance source success")
+
+        self.initialize()
+        with closing(self._connect()) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                if not complete:
+                    previous = connection.execute(
+                        """SELECT * FROM source_states
+                           WHERE connection_id = ? AND capability = 'tasks' AND scope = ?""",
+                        (states[0].connection_id, scope),
+                    ).fetchone()
+                    if previous is not None:
+                        previous_state = _state(previous)
+                        states = [
+                            states[0].model_copy(
+                                update={
+                                    "last_success_at": previous_state.last_success_at,
+                                    "covered_window": previous_state.covered_window,
+                                    "stale": states[0].stale or previous_state.last_success_at is not None,
+                                }
+                            )
+                        ]
+                    _upsert_states(connection, states)
+                else:
+                    for project in project_values:
+                        connection.execute(
+                            """INSERT INTO projects (id, name, display_color) VALUES (?, ?, ?)
+                               ON CONFLICT(id) DO UPDATE SET
+                                   name=excluded.name, display_color=excluded.display_color""",
+                            (project.id, project.name, project.display_color),
+                        )
+                    connection.execute(
+                        "DELETE FROM task_project_mappings WHERE account_id = ? AND namespace = ?",
+                        (account_id, namespace),
+                    )
+                    connection.executemany(
+                        """INSERT INTO task_project_mappings
+                           (account_id, namespace, external_ref, project_id)
+                           VALUES (?, ?, ?, ?)""",
+                        [
+                            (mapping.account_id, mapping.namespace, mapping.external_ref, mapping.project_id)
+                            for mapping in mapping_values
+                        ],
+                    )
+                    for task in task_values:
+                        _upsert_task(connection, task, replace_body=True)
+                    ids = [task.id for task in task_values]
+                    scope_sql = "COALESCE(source_collection_ref, namespace) = ?"
+                    if ids:
+                        placeholders = ",".join("?" for _ in ids)
+                        connection.execute(
+                            f"""DELETE FROM task_records WHERE account_id = ? AND {scope_sql}
+                                AND id NOT IN ({placeholders})""",
+                            (account_id, scope, *ids),
+                        )
+                    else:
+                        connection.execute(
+                            f"DELETE FROM task_records WHERE account_id = ? AND {scope_sql}",
+                            (account_id, scope),
+                        )
+                    _upsert_states(connection, states)
+                connection.execute("COMMIT")
+            except Exception:
+                connection.execute("ROLLBACK")
+                raise
     def write_calendars(
         self,
         calendars: Sequence[Calendar],
@@ -957,7 +1216,7 @@ class SQLiteStore:
         try:
             connection.execute("BEGIN")
             schema_version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if schema_version != len(_MIGRATIONS):
+            if schema_version != SCHEMA_VERSION:
                 raise sqlite3.DatabaseError("database schema is not current")
             tasks = _read_tasks(connection)
             calendars = _read_calendars(connection)
@@ -977,7 +1236,11 @@ class SQLiteStore:
                     "SELECT * FROM source_states ORDER BY capability, account_id, scope, connection_id"
                 ).fetchall()
             ]
-            task_states = [state for state in all_states if state.capability == "tasks"]
+            task_states = [
+                _task_state_freshness(state, snapshot_at)
+                for state in all_states
+                if state.capability == "tasks"
+            ]
             calendar_states = [
                 state for state in all_states if state.capability == "calendars"
             ]
@@ -1056,3 +1319,156 @@ class SQLiteStore:
             projects=tuple(projects),
         )
 
+
+    def tasknotes_configuration(self) -> StoredTaskNotesConfiguration | None:
+        self.initialize()
+        with closing(self._connect(create=False)) as connection:
+            row = connection.execute(
+                """SELECT configuration_json, scope_id, updated_at
+                   FROM tasknotes_configuration WHERE singleton_id = 1"""
+            ).fetchone()
+        if row is None:
+            return None
+        return StoredTaskNotesConfiguration(
+            configuration=TaskNotesConfiguration.model_validate_json(row["configuration_json"]),
+            scope_id=row["scope_id"],
+            updated_at=datetime.fromisoformat(row["updated_at"]),
+        )
+
+    def save_tasknotes_configuration(
+        self,
+        configuration: TaskNotesConfiguration,
+        updated_at: datetime | None = None,
+    ) -> StoredTaskNotesConfiguration:
+        value = TaskNotesConfiguration.model_validate(configuration)
+        captured_at = (updated_at or datetime.now(UTC)).astimezone(UTC)
+        self.initialize()
+        with closing(self._connect()) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                previous = connection.execute(
+                    """SELECT configuration_json, scope_id
+                       FROM tasknotes_configuration WHERE singleton_id = 1"""
+                ).fetchone()
+                old_config = (
+                    TaskNotesConfiguration.model_validate_json(previous["configuration_json"])
+                    if previous is not None
+                    else None
+                )
+                scope_id = _tasknotes_scope_id(value)
+                if (
+                    previous is not None
+                    and old_config is not None
+                    and _tasknotes_selection(old_config) == _tasknotes_selection(value)
+                ):
+                    scope_id = previous["scope_id"]
+                changed_scope = previous is None or scope_id != previous["scope_id"]
+                if previous is not None and (
+                    changed_scope or (old_config is not None and old_config.enabled and not value.enabled)
+                ):
+                    old_source_key = old_config.source_key if old_config is not None else None
+                    if old_source_key is not None:
+                        connection.execute(
+                            """UPDATE source_states
+                               SET phase = 'disabled', stale = 1, error_code = NULL
+                               WHERE capability = 'tasks' AND account_id = ? AND scope = ?""",
+                            (old_source_key, previous["scope_id"]),
+                        )
+                connection.execute(
+                    """INSERT INTO tasknotes_configuration
+                       (singleton_id, configuration_json, scope_id, updated_at)
+                       VALUES (1, ?, ?, ?)
+                       ON CONFLICT(singleton_id) DO UPDATE SET
+                           configuration_json=excluded.configuration_json,
+                           scope_id=excluded.scope_id,
+                           updated_at=excluded.updated_at""",
+                    (value.model_dump_json(), scope_id, _timestamp(captured_at)),
+                )
+                connection.execute("COMMIT")
+            except Exception:
+                connection.execute("ROLLBACK")
+                raise
+        return StoredTaskNotesConfiguration(
+            configuration=value,
+            scope_id=scope_id,
+            updated_at=captured_at,
+        )
+
+    def task_source_states(
+        self,
+        account_id: str,
+        scope: str,
+        snapshot_at: datetime,
+    ) -> tuple[SourceState, ...]:
+        self.initialize()
+        with closing(self._connect(create=False)) as connection:
+            rows = connection.execute(
+                """SELECT * FROM source_states
+                   WHERE capability = 'tasks' AND account_id = ? AND scope = ?
+                   ORDER BY connection_id""",
+                (account_id, scope),
+            ).fetchall()
+        return tuple(
+            _task_state_freshness(_state(row), snapshot_at)
+            for row in rows
+        )
+
+    def read_task_detail(
+        self,
+        task_id: str,
+        snapshot_at: datetime,
+    ) -> TaskDetailSnapshot | None:
+        connection = self._connect(create=False)
+        try:
+            connection.execute("BEGIN")
+            schema_version = connection.execute("PRAGMA user_version").fetchone()[0]
+            if schema_version != SCHEMA_VERSION:
+                raise sqlite3.DatabaseError("database schema is not current")
+            row = connection.execute(
+                "SELECT * FROM task_records WHERE id = ?",
+                (task_id,),
+            ).fetchone()
+            if row is None:
+                connection.execute("COMMIT")
+                return None
+            task = _task_from_row(row)
+            state_rows = connection.execute(
+                """SELECT * FROM source_states
+                   WHERE capability = 'tasks' AND account_id = ? AND scope = ?
+                   ORDER BY connection_id""",
+                (task.source.account_id, _record_scope(task)),
+            ).fetchall()
+            states = [_task_state_freshness(_state(state_row), snapshot_at) for state_row in state_rows]
+            active_states = [state for state in states if state.phase != SourcePhase.DISABLED]
+            if not active_states:
+                connection.execute("COMMIT")
+                return None
+            body_row = connection.execute(
+                "SELECT description FROM task_bodies WHERE task_id = ?",
+                (task_id,),
+            ).fetchone()
+            project = None
+            if task.project_id is not None:
+                project_row = connection.execute(
+                    "SELECT id, name, display_color FROM projects WHERE id = ?",
+                    (task.project_id,),
+                ).fetchone()
+                if project_row is not None:
+                    project = Project(**dict(project_row))
+            connection.execute("COMMIT")
+            return TaskDetailSnapshot(
+                task=task,
+                description=body_row["description"] if body_row is not None else None,
+                project=project,
+                source_state=active_states[0],
+            )
+        except (ValidationError, ValueError, TypeError, KeyError):
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise sqlite3.DatabaseError("stored task data is invalid") from None
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()

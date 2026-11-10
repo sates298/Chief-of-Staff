@@ -1,6 +1,6 @@
 # Daily Brief functionality implementation plan
 
-Date: 2026-11-07. Status: BRIEF-01/02 implemented and verified; only the configuration, typed SQLite storage/migrations, and consistent read-snapshot foundation of BRIEF-03 is implemented and exercised. Full BRIEF-03, BRIEF-04, and BRIEF-05 remain unimplemented. Evidence: [verification](../VERIFICATION.md#integrated-backend-scaffold--2026-11-07). Functionality prefix: BRIEF.
+Updated: 2026-11-09. Status: BRIEF-01/02 and the configuration/SQLite/snapshot foundation are implemented. The TaskNotes reader, details, automatic refresh and private backup/restore are delivered; the selected Brain inbox is connected and exercised through SQLite, HTTP and actual UI. Real changed-file timing, iCloud failure modes and additional source formats remain unverified. Calendar/Gmail acquisition and full BRIEF-03/04/05 remain incomplete. Evidence: [verification](../VERIFICATION.md). Functionality prefix: BRIEF.
 
 ## When to read this doc
 
@@ -12,13 +12,13 @@ Make Daily Brief the first working product functionality on the shared domain fo
 
 Use [shared contracts](SHARED_CONTRACTS.md) for authority, identity, source state, configuration, persistence, milestone order and ownership. Domain producers: [email](EMAIL_PLAN.md), [tasks](TASK_PLAN.md), [calendars](CALENDAR_PLAN.md). These are one dependency graph, not four independently deployable systems.
 
-User-selected first providers: TaskNotes (access undecided), Gmail / Google Workspace, Google Calendar (both intended accounts and selected calendars). iCloud, Reminders and Jira are subsequent domain work. Preserve the seven sections and current layout, Polish UI, themes, read-only controls and opt-in sample mode. Local single-user Docker and SQLite are selected. No provider mutations, public hosting or account-management UI is implied.
+User-selected first providers: TaskNotes via an approved read-only task directory, Gmail / Google Workspace, and Google Calendar (both intended accounts and selected calendars). TaskNotes precedes Calendar acquisition; follow the [task MVP plan](TASK_PLAN.md) for source evidence, complete scope and implementation order. iCloud, Reminders and issue providers are subsequent work. Preserve seven sections, Polish UI, themes, read-only controls and opt-in sample mode. Local single-user Docker and SQLite are selected. No provider mutations/public hosting; local TaskNotes setup and source status are approved alongside the already implemented Google account-management screen.
 
 Initial operational delivery has no generated AI narrative or CoS suggestions. Email relevance can use only approved deterministic rules or remain explicitly uncertain. Changes since morning stays unavailable until BRIEF-G01 approves a non-AI baseline or later briefing-generation baseline. Retaining unavailable sections is intentional; do not call the full AI-powered product vision delivered.
 
 ## 2. Current state and confirmed decisions
 
-`backend/app/main.py` retains independent process health and now exposes `GET /api/daily-brief` over typed SQLite snapshots. Normal frontend mode fetches and validates the endpoint; sample fixtures remain opt-in. Config, scoped source states, per-domain tables, migrations, transactional writes and one consistent read snapshot exist, but no source acquisition, synchronization, scheduler, briefing generation or configured accounts exist.
+`backend/app/main.py` retains independent process health and exposes `GET /api/daily-brief` over consistent SQLite snapshots. Normal mode refreshes the metadata-only API; samples remain frontend-only. The selected Brain TaskNotes source has verified settings/mounts, lifecycle-managed read-only acquisition, persisted own bodies, narrow archived-dependency metadata lookup, detail/status APIs and actual UI proof. Google OAuth remains authorization metadata, not selected Calendar content. Calendar/Gmail adapters and acquisition remain unimplemented.
 
 Keep the existing FastAPI/Uvicorn runtime, pinned requirements convention, Vite/nginx same-origin /api proxy and loopback Compose publication. Existing technical preferences are not reasons to replace working infrastructure. The historical scaffold and task-layout plans remain records of already implemented UI scope.
 
@@ -37,7 +37,7 @@ Proposed DailyBrief response fields:
 | summary | Section with nullable narrative and generated_at; initially disabled with reason ai_deferred and no generated timestamp |
 | metrics | Named meetings, tasks, important_messages and alerts fields using the shared Metric contract |
 | timeline | Section of stable event/occurrence projections and referenced calendar metadata |
-| tasks | Section with the three product groups today, optional and future; stable task/project IDs and independent status/deadline/plan badges. Records without approved grouping rules remain visible in a separate pending_rules diagnostic, not as a fourth product group. |
+| tasks | Three product groups today/optional/future with stable IDs and independent status/deadline/plan/blocked/priority facts. Approved TaskNotes grouping/counts are in TASK_PLAN; unknown mappings remain in pending_rules, not a fourth product group. Full descriptions belong only in task details |
 | attention | Section of factual findings with stable IDs and references to affected canonical items |
 | messages | Section of selected message projections and explicit assessment categories |
 | changes | Section with baseline_id?, baseline_at? and factual change entries; unavailable without an approved baseline |
@@ -52,7 +52,7 @@ The UI uses project IDs and stable item IDs; names and titles are never React/da
 
 ## 4. Boundaries and file ownership
 
-The integrator owns backend/app/main.py, config.py, domain/common.py, domain/projects.py, persistence/sqlite.py and read lifecycle, daily_brief/models.py and service.py, api/health.py and daily_brief.py, frontend integration, deployment changes and shared documentation. Domain owners supply canonical domain models and matching tests only; adapters, source-specific migrations and acquisition remain gated. Coordinate shared writes and migration ordering explicitly.
+The integrator owns runtime composition, configuration, common/project contracts, persistence/read lifecycle, Daily Brief models/service, API composition, frontend integration, deployment and shared documentation. TaskNotes models, adapter, reconciliation, synchronizer, APIs and behavioral tests are integrated and the selected live source is exercised. Additional source formats and Calendar/email acquisition remain gated. Coordinate shared writes and migrations explicitly.
 
 The shared response models and empty-state API are implemented without fake domain providers. Domain model work follows the shared type agreement; no circular dependency from a domain back into the Daily Brief API.
 
@@ -62,10 +62,10 @@ The service composes SQLite snapshots and deterministic rules with a captured cl
 
 The remaining shared configuration and acquisition design is intended to cover:
 
-- Full target scope: typed application timezone and per-connection adapter/source selection, project mappings and approved refresh/freshness bounds. The scaffold currently supports only application timezone (default Europe/Warsaw) and SQLite path; it has no adapters or source selection. Provider-specific settings must be validated by real adapters, not a universal arbitrary key/value configuration language.
+- Full target scope: typed application timezone and per-connection adapter/source selection, project mappings and approved refresh/freshness bounds. Application timezone, SQLite and explicit TaskNotes configuration/source selection are implemented; no installed TaskNotes defaults are assumed. Calendar/email provider settings must be validated by their real adapters, not a universal arbitrary key/value configuration language.
 - Stable SourceAccount identity separate from reconnectable credentials. A Google account used for Gmail and calendars remains one source identity with separately scoped capability health and authorization.
-- SQLite migrations, source-key uniqueness, typed domain tables, source-state persistence and one consistent read transaction per brief are implemented. Explicit project mappings and per-source checkpoints remain future; when acquisition is approved, short write transactions reconcile one declared source scope and checkpoint. Network requests never run inside a database write transaction.
-- Restart-safe scheduling and bounded acquisition require real adapters. No production fixture provider; initial unconfigured mode needs no scheduler or facade pretending to have source data.
+- SQLite migrations, source-key uniqueness, typed domain tables, source-state persistence and one consistent read transaction per brief are implemented. TaskNotes project mappings and per-scope checkpoints are implemented; project mappings/checkpoints for other providers remain future. Short write transactions reconcile one declared source scope and checkpoint. Network requests never run inside a database write transaction.
+- The TaskNotes adapter uses bounded read-only acquisition and a lifecycle-managed refresh service; incomplete reads preserve cache and do not advance a successful checkpoint. Other provider schedulers require their real adapters. The base stack remains source-free and needs no scheduler or facade pretending to have source data.
 - Scheduler and provider failure logs must carry safe identifiers/error classes, never credentials, titles, message bodies or vault data. Provider rate limits/authorization failures follow verified bounded policies, not generic infinite retry.
 
 No AI runtime, model dependency, vector store, Redis or Celery is required for initial delivery. No separate public domain CRUD APIs or user-editable configuration UI are required merely to demonstrate extensibility.
@@ -76,6 +76,8 @@ Initial HTTP surface:
 
 - GET /api/health: preserve HTTP 200 and {"status":"ok"}; process reachability only.
 - GET /api/daily-brief: current configured local day, server-selected timezone, typed response above. Initial API has no historical/future-day query promise; current source snapshots are not historical archives. Add date navigation only with defined coverage/history semantics.
+
+The TaskNotes MVP also adds persisted read-only task details and independent TaskNotes integration status as specified in [TASK_PLAN](TASK_PLAN.md#6-daily-brief-and-detail-behavior). Its source acquisition is independent of these GETs. Automatic frontend refresh, safe detail presentation and failure/removal states are part of that slice, not an additional task workspace.
 
 A healthy API can return HTTP 200 with partial/unavailable domain sections because provider failures are represented explicitly. A failure to read the application database/service is a real API failure, not a fabricated source-free success; choose a safe 5xx response and let the UI show request failure while preserving clearly labeled cached presentation if implemented. Unknown routes remain JSON 404 through nginx, not SPA HTML.
 
@@ -88,7 +90,7 @@ Domain responsibilities and metric definitions:
 | Section/metric | Producer and rule boundary |
 | --- | --- |
 | Timeline / meetings | CAL-04 supplies local-day occurrences; CAL-G02 decides event inclusion and source-copy policy |
-| Tasks / tasks | TASK-04 supplies approved grouping; TASK-G03 decides precedence/count/unknown and completed behavior |
+| Tasks / tasks | TASK-04 implements the approved groups/counts; current Brain mappings and live API/UI are verified, while real change/failure timing and additional formats remain open |
 | Messages / important_messages | EMAIL-04 supplies selected messages and assessments; EMAIL-G02 decides relevance/count semantics |
 | Attention / alerts | Deterministic approved calendar/task/email findings; deduplicate by stable finding/item identities; unknown rules/coverage remain visible |
 | Summary | No narrative or timestamp until later approved generation |
@@ -170,7 +172,7 @@ Recommended sequence:
 
 1. BRIEF-01 and canonical EMAIL-01/TASK-01/CAL-01 from the shared agreement.
 2. BRIEF-02 plus shared BRIEF-03; verify providers in EMAIL-02/TASK-02/CAL-02 as prerequisites allow.
-3. Domain acquisition/projection slices. Google and Gmail can work while TASK-G01 remains open.
+3. TaskNotes acquisition/projection/details/UI slice first, including only the shared BRIEF-03 acquisition/backup infrastructure it needs; then Calendar and Gmail under their own approvals. No dependency on Google consent/credential unlock for TaskNotes.
 4. BRIEF-04 only when all selected first-provider slices and their policies work. A partially connected deployment may be used honestly but is not this milestone's completion.
 5. Domain provider extensions and separately approved BRIEF-05 capabilities.
 

@@ -22,3 +22,7 @@ The task panel contains `Na dziś`, a collapsed `Jeśli będzie okazja` group, a
 - Sample project filtering, optional/future disclosures, source labels, and theme persistence work. Project color affects names only.
 - Desktop and narrow layouts fit in light and dark themes. No task mutation controls or console errors.
 - Rebuild the existing isolated `cos-scaffold` review instance if accessible; inspect logs. Record checks blocked by the environment rather than claiming success.
+
+## TaskNotes connected MVP — approved requirements, 2026-11-09
+
+The existing layout is retained. The [task implementation plan](plans/TASK_PLAN.md) now defines real-data grouping/count policy and read-only clickable details: In progress qualifies for Today without creating a planned date; rows keep compact metadata, details load the task's own body and source navigation. Add blocked/priority and “Bez projektu” presentation, independent source freshness and automatic visible refresh. No new task-management destination, mutation controls, linked-note body imports or blocker/dependent lists are approved. These extensions are planned, not implemented by this documentation change.

@@ -10,12 +10,14 @@ from fastapi import FastAPI
 from app.api.daily_brief import router as daily_brief_router
 from app.api.integrations import router as integrations_router
 from app.api.health import router as health_router
+from app.api.tasks import router as tasks_router
 from app.config import AppConfig, load_config
 from app.persistence.sqlite import SQLiteStore
 from app.integrations.google_auth import GoogleOAuthClient
 from app.security.credential_store import CredentialStore
 from app.security.google_accounts import GoogleAccountService
 from app.security.key_handoff import KeyHandoff
+from app.integrations.tasknotes.service import TaskNotesSync
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +37,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         credential_store,
         GoogleOAuthClient(settings.oauth_client_path, settings.google_callback_uri),
     )
+    tasknotes_sync = TaskNotesSync(store, settings)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -42,16 +45,21 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             store.initialize()
         except (OSError, sqlite3.Error) as exc:
             logger.error("SQLite initialization failed (%s)", type(exc).__name__)
-        yield
-
+        await tasknotes_sync.start()
+        try:
+            yield
+        finally:
+            await tasknotes_sync.stop()
     application = FastAPI(title="Chief of Staff API", lifespan=lifespan)
     application.state.config = settings
     application.state.store = store
     application.state.key_handoff = key_handoff
     application.state.credential_store = credential_store
     application.state.google_accounts = google_accounts
+    application.state.tasknotes_sync = tasknotes_sync
     application.include_router(health_router)
     application.include_router(daily_brief_router)
+    application.include_router(tasks_router)
     application.include_router(integrations_router)
     return application
 

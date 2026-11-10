@@ -209,13 +209,6 @@ export function IntegrationsView() {
   if (state.kind === "error") {
     return (
       <section className="integration-page" aria-labelledby="integrations-title">
-        <div className="page-heading">
-          <div>
-            <div className="eyebrow">{copy.integrations.eyebrow}</div>
-            <h1 id="integrations-title">{copy.integrations.title}</h1>
-            <p>{copy.integrations.intro}</p>
-          </div>
-        </div>
         <div className="integration-alert error" role="alert">
           {safeMessage(errorMessages, state.code)}
           {state.canonicalOrigin && (
@@ -252,13 +245,6 @@ export function IntegrationsView() {
   );
   return (
     <section className="integration-page" aria-labelledby="integrations-title">
-      <div className="page-heading">
-        <div>
-          <div className="eyebrow">{copy.integrations.eyebrow}</div>
-          <h1 id="integrations-title">{copy.integrations.title}</h1>
-          <p>{copy.integrations.intro}</p>
-        </div>
-      </div>
 
       {resultMessage && <div className="integration-alert" role="status">{resultMessage}</div>}
       {grantMayRemain && (

@@ -57,7 +57,7 @@ type Section<T> = {
   reason_code: ReasonCode | null;
 };
 type Metric = { value: number | null; availability: Availability; stale: boolean };
-type TaskStatus = "todo" | "in_progress" | "done" | "canceled" | "unknown";
+type TaskStatus = "backlog" | "todo" | "in_progress" | "done" | "canceled" | "unknown";
 type EventStatus = "confirmed" | "tentative" | "canceled" | "unknown";
 type EventSpan =
   | {
@@ -74,10 +74,27 @@ type TaskItem = {
   source: SourceRef;
   title: string;
   status: TaskStatus;
+  source_status: string | null;
+  blocked: boolean;
+  priority: "low" | "normal" | "high" | null;
   deadline: TemporalValue | null;
   planned_for: string | null;
   opportunity_for: string | null;
   project_id: string | null;
+};
+export type TaskDetailResponse = {
+  task: TaskItem & {
+    source_priority: string | null;
+    tags: string[];
+    source_created_at: string | null;
+    source_updated_at: string | null;
+    source_collection_ref: string | null;
+    source_location: string | null;
+  };
+  description: string | null;
+  project: Project | null;
+  source_state: SourceState | null;
+  stale: boolean;
 };
 type TaskSectionData = {
   today: TaskItem[];
@@ -140,10 +157,12 @@ export type Badge = {
     | "planned"
     | "opportunity"
     | "suggestion"
+    | "ignore"
+    | "priority"
+    | "blocked"
     | "action_required"
     | "worth_reading"
-    | "unclassified"
-    | "ignore";
+    | "unclassified";
   label: string;
 };
 export type BriefItem = {
@@ -163,6 +182,8 @@ export type DisplayTask = {
   status: string;
   projectId: string | null;
   sourceLabel?: string;
+  blocked: boolean;
+  priority: "low" | "normal" | "high" | null;
   badges: Badge[];
 };
 type DisplayTaskData = Record<TaskGroup, DisplayTask[]> & {
@@ -193,7 +214,7 @@ export type BriefPresentation = {
   changes: DisplaySection<BriefItem[]>;
 };
 
-const taskStatuses = ["todo", "in_progress", "done", "canceled", "unknown"] as const;
+const taskStatuses = ["backlog", "todo", "in_progress", "done", "canceled", "unknown"] as const;
 const eventStatuses = ["confirmed", "tentative", "canceled", "unknown"] as const;
 const emailCategories = ["action_required", "worth_reading", "unrecognized", "ignore"] as const;
 
@@ -387,10 +408,47 @@ function parseTask(value: unknown, path: string): TaskItem {
     source: parseSourceRef(row.source, `${path}.source`),
     title: text(row.title, `${path}.title`),
     status: oneOf(row.status, taskStatuses, `${path}.status`),
+    source_status: nullableText(row.source_status, `${path}.source_status`),
+    blocked: boolean(row.blocked, `${path}.blocked`),
+    priority: row.priority === null
+      ? null
+      : oneOf(row.priority, ["low", "normal", "high"] as const, `${path}.priority`),
     deadline: row.deadline === null ? null : parseTemporal(row.deadline, `${path}.deadline`),
     planned_for: nullableDate(row.planned_for, `${path}.planned_for`),
     opportunity_for: nullableDate(row.opportunity_for, `${path}.opportunity_for`),
     project_id: nullableText(row.project_id, `${path}.project_id`),
+  };
+}
+
+export function parseTaskDetailResponse(value: unknown): TaskDetailResponse {
+  const row = object(value, "task detail");
+  const taskRow = object(row.task, "task detail.task");
+  const task = parseTask(taskRow, "task detail.task");
+  return {
+    task: {
+      ...task,
+      source_priority: nullableText(taskRow.source_priority, "task detail.task.source_priority"),
+      tags: stringArray(taskRow.tags, text, "task detail.task.tags"),
+      source_created_at: nullableInstant(
+        taskRow.source_created_at,
+        "task detail.task.source_created_at",
+      ),
+      source_updated_at: nullableInstant(
+        taskRow.source_updated_at,
+        "task detail.task.source_updated_at",
+      ),
+      source_collection_ref: nullableString(
+        taskRow.source_collection_ref,
+        "task detail.task.source_collection_ref",
+      ),
+      source_location: nullableString(taskRow.source_location, "task detail.task.source_location"),
+    },
+    description: nullableString(row.description, "task detail.description"),
+    project: row.project === null ? null : parseProject(row.project, "task detail.project"),
+    source_state: row.source_state === null
+      ? null
+      : parseSourceState(row.source_state, "task detail.source_state"),
+    stale: boolean(row.stale, "task detail.stale"),
   };
 }
 
@@ -601,10 +659,19 @@ function taskPresentation(task: TaskItem, timezone: string | null): DisplayTask 
   if (task.opportunity_for) {
     badges.push({ kind: "opportunity", label: `${copy.badgePrefix.opportunity}: ${formattedDate(task.opportunity_for)}` });
   }
+  if (task.priority) {
+    badges.push({
+      kind: "priority",
+      label: `${copy.badgePrefix.priority}: ${copy.taskPriority[task.priority]}`,
+    });
+  }
+  if (task.blocked) badges.push({ kind: "blocked", label: copy.badgePrefix.blocked });
   return {
     id: task.id,
     title: task.title,
     status: displayTaskStatus(task.status),
+    blocked: task.blocked,
+    priority: task.priority,
     projectId: task.project_id,
     sourceLabel: sourceLabel(task.source),
     badges,

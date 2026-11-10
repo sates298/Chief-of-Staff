@@ -1,6 +1,8 @@
 # Roadmap
 
-Updated: 2026-11-07. Planned implementation order, not a record of completed features. The source-free Daily Brief is implemented; local Google credential protection and account authorization are implemented pending coordinator verification. Calendar acquisition, cross-provider task workspace, personal planning, selected manual actions, Busy-block automation and AI remain future work.
+Updated: 2026-11-09. Planned remaining implementation order, not a complete feature changelog. The source-free Daily Brief and local Google account-authorization base are implemented. The selected Brain TaskNotes inbox is connected read-only with verified TaskNotes 4.11.1 mappings, narrowly approved archive dependency frontmatter, persistence, details, backup and actual UI. Live changed-file timing, iCloud failure modes and additional source formats remain open. Calendar/Gmail data acquisition, cross-provider task workspace, personal planning, manual actions, Busy-block automation and AI remain future work.
+
+TaskNotes implementation work in section 2 is delivered. Authorized discovery verified the current 19-task inbox and two referenced archived blockers without reading archive bodies, project bodies or unrelated configuration. Remaining unchecked items are verification gaps, not a claim that the current source is disconnected.
 
 Initial delivery remains read-only and must satisfy the [shared contracts and decision gates](plans/SHARED_CONTRACTS.md). Later actions are product direction, not approval for live writes: revise the relevant contracts, permissions and acceptance criteria before implementation. AI must remain unable to execute mutations.
 
@@ -8,12 +10,20 @@ Initial delivery remains read-only and must satisfy the [shared contracts and de
 
 - **Google credential-security gate — approved and implemented for local account authorization; coordinator verification pending.** See [accepted credential decision](DECISIONS.md#2026-11-07-credential-storage-and-google-account-scope-accepted-implemented-coordinator-verification-pending). It does not approve provider data acquisition.
 - **Key recovery/backup remains deferred.** Permanent key loss requires confirmed reset, account reconnection and manual revocation of old Google grants.
-- [ ] Implement typed adapter connection settings and explicit source selection; persisted Google account/authorization metadata is not a selected Calendar source.
-- [ ] Agree acquisition horizons, refresh intervals and freshness thresholds; keep the confirmed Europe/Warsaw timezone.
-- [ ] Define permitted stored provider content, retention, deletion and local access safeguards before importing personal data.
-- [ ] Implement and exercise SQLite backup and restore before relying on connected data. This content-data gate is separate from the implemented credential-security base.
+- [ ] Extend typed adapter settings and explicit selection to Calendar/email; TaskNotes source selection is implemented and configured. Google authorization metadata alone is not a selected Calendar source.
+- [ ] Implement and prove TaskNotes' approved one-minute visibility target, freshness behavior and seven-day upcoming horizon; Calendar/email acquisition bounds remain open. Keep Europe/Warsaw.
+- [x] Implement TaskNotes metadata/body cache and verified-deletion policy; prove read-only access and privacy for the selected source. Calendar/Gmail content/retention still require separate approval.
+- [x] Implement and exercise manual SQLite backup/restore before importing personal task data. Backups persist until user deletion; scheduled backups and credential-key recovery remain outside this slice.
 
-## 2. Google Calendar: first connected vertical slice
+## 2. TaskNotes: first connected vertical slice
+
+- [x] Discover the current Brain task/archive boundaries, installed configuration, task recognition, mappings, unique filenames and non-root Docker access. Additional date/recurrence formats and real iCloud failure behavior remain separate verification gaps.
+- [x] Extend canonical tasks and SQLite for Backlog, blocked flag, optional priority/project/deadline, full own body, tags and source metadata; preserve existing Google account state.
+- [x] Implement read-only directory acquisition, atomic project/task/body reconciliation, verified scoped cache removals and independent source freshness.
+- [x] Deliver approved Daily Brief groups/counts, clickable full details with source navigation, automatic refresh and independent TaskNotes status in Integracje.
+- [ ] Complete real changed-file one-minute timing, eviction/permission-loss and blocked-I/O checks. Current live import, body privacy, backup, restart and desktop/narrow UI have passed; synthetic failure/removal cases also pass. Follow the [TaskNotes plan](plans/TASK_PLAN.md) and recorded verification limits.
+
+## 3. Google Calendar
 
 - [ ] Verify read-only Calendar authorization, source semantics and selected-calendar behavior for one Google account. Existing Google account authorization alone does not satisfy this milestone.
 - [ ] Implement the Google Calendar adapter with canonical occurrence identity, recurrence exceptions, cancellations and faithful time/date mappings.
@@ -21,13 +31,6 @@ Initial delivery remains read-only and must satisfy the [shared contracts and de
 - [ ] Add bounded, lifecycle-managed scheduled acquisition independently of Daily Brief reads and future AI generation.
 - [ ] Display real persisted events in normal Daily Brief mode with accurate coverage, freshness and recoverable source failures.
 - [ ] Expand acquisition to selected calendars across user-approved Google accounts; company Workspace accounts require employer permission and Workspace admin-policy approval.
-
-## 3. TaskNotes
-
-- [ ] Resolve TaskNotes access, installed schema, stable identity and read-only Docker reachability; discovery can accompany Calendar work.
-- [ ] Verify source mappings for workflow status, true deadlines, explicit plans, optional opportunities and project references.
-- [ ] Implement the read-only TaskNotes adapter using the shared acquisition, persistence and freshness conventions.
-- [ ] Approve and implement daily-group precedence, completed/canceled visibility, unknown-state handling and the upcoming-task horizon.
 
 ## 4. Gmail
 

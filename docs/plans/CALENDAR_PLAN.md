@@ -129,7 +129,7 @@ These are future implementation checks, not checks run while writing the plan.
 
 Read [shared gates](SHARED_CONTRACTS.md#8-open-decision-gates). CAL-G01 resolves actual accounts/API semantics; CAL-G02 resolves event inclusion, attendance/busy and duplicate/conflict policies; SH-G01/02-CREDENTIAL/02-DATA cover time/freshness, credential verification and content retention/access/backup. Resolve product choices with the user and technical facts with verified documentation/source data.
 
-Rollout: CAL-01 -> CAL-02 -> CAL-03 -> CAL-04, then BRIEF-04. Google account authorizations can be checked independently; full selected scope is not complete until all configured required accounts work. CAL-05 adds iCloud later, as explicitly selected by the user. TaskNotes access does not block calendar work, but remains a first connected delivery dependency in its own domain.
+Rollout: CAL-01 -> CAL-02 -> CAL-03 -> CAL-04, then BRIEF-04. Google account authorization and Calendar discovery remain technically independent of TaskNotes access. The user-selected [implementation order](../ROADMAP.md) now delivers the TaskNotes connected slice first, then reuses its shared acquisition foundation for Calendar. Full Calendar scope still requires all configured required accounts; CAL-05 adds iCloud later.
 
 ## 10. Risks, extensions, and completion evidence
 

@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { copy } from "./copy";
 import {
   emptyBriefPresentation,
   parseDailyBrief,
+  parseTaskDetailResponse,
   toBriefPresentation,
 } from "./brief";
 import type {
@@ -15,9 +16,11 @@ import type {
   Project,
   ReasonCode,
   TaskGroup,
+  TaskDetailResponse,
 } from "./brief";
 import { sample } from "./sample";
 import { IntegrationsView } from "./integrations";
+import { TaskNotesSettings } from "./tasknotes";
 import "./styles.css";
 
 type IconName =
@@ -88,6 +91,11 @@ const availabilityLabels: Record<Availability, string> = {
   unavailable: copy.availability.unavailable,
 };
 const reasonLabels: Record<ReasonCode, string> = copy.reason;
+const taskStatusLabels: Record<string, string> = copy.taskStatus;
+
+function taskStatusLabel(status: string | null | undefined): string {
+  return status ? taskStatusLabels[status] ?? copy.taskStatus.unknown : copy.taskStatus.unknown;
+}
 
 function initialTheme(): Theme {
   try {
@@ -109,6 +117,9 @@ function App() {
   const [briefAttempt, setBriefAttempt] = useState(0);
   const [briefRequest, setBriefRequest] = useState<RequestState>("loading");
   const [apiBrief, setApiBrief] = useState<BriefPresentation | null>(null);
+  const apiBriefRef = useRef<BriefPresentation | null>(null);
+  const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
+  const [briefRevision, setBriefRevision] = useState(0);
   const retryHealth = useCallback(() => setHealthAttempt((value) => value + 1), []);
   const retryBrief = useCallback(() => setBriefAttempt((value) => value + 1), []);
 
@@ -119,6 +130,7 @@ function App() {
     window.history.replaceState(null, "", url);
     setDemo(!demo);
     setProject("all");
+    setActiveTaskId(null);
   };
 
   useEffect(() => {
@@ -164,35 +176,87 @@ function App() {
 
   useEffect(() => {
     if (demo || integrationsRoute) return;
-    const controller = new AbortController();
-    setApiBrief(null);
-    setBriefRequest("loading");
-    const timeout = window.setTimeout(() => {
-      controller.abort();
-      setBriefRequest("error");
-    }, 5000);
-    fetch("/api/daily-brief", { signal: controller.signal, cache: "no-store" })
-      .then(async (response) => {
+    let active = true;
+    let inFlight = false;
+    let timer: number | undefined;
+    let controller: AbortController | null = null;
+
+    const schedule = () => {
+      if (active) timer = window.setTimeout(() => void refresh(), 10_000);
+    };
+    const refresh = async () => {
+      if (!active || inFlight) return;
+      if (document.visibilityState !== "visible") {
+        schedule();
+        return;
+      }
+      inFlight = true;
+      controller = new AbortController();
+      const currentController = controller;
+      const timeout = window.setTimeout(() => currentController.abort(), 5_000);
+      if (apiBriefRef.current === null) setBriefRequest("loading");
+      try {
+        const response = await fetch("/api/daily-brief", {
+          signal: currentController.signal,
+          cache: "no-store",
+        });
         if (!response.ok) throw new Error("Daily Brief request failed");
         const payload: unknown = await response.json();
-        setApiBrief(toBriefPresentation(parseDailyBrief(payload)));
+        const nextBrief = toBriefPresentation(parseDailyBrief(payload));
+        if (!active) return;
+        apiBriefRef.current = nextBrief;
+        setApiBrief(nextBrief);
+        setBriefRevision((revision) => revision + 1);
         setBriefRequest("ready");
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setBriefRequest("error");
-      })
-      .finally(() => window.clearTimeout(timeout));
+      } catch {
+        if (active) setBriefRequest("error");
+      } finally {
+        window.clearTimeout(timeout);
+        inFlight = false;
+        if (active) schedule();
+      }
+    };
+    const refreshOnReturn = () => {
+      if (document.visibilityState !== "visible") return;
+      if (timer !== undefined) window.clearTimeout(timer);
+      if (!inFlight) void refresh();
+    };
+
+    void refresh();
+    document.addEventListener("visibilitychange", refreshOnReturn);
     return () => {
-      window.clearTimeout(timeout);
-      controller.abort();
+      active = false;
+      if (timer !== undefined) window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", refreshOnReturn);
+      controller?.abort();
     };
   }, [demo, integrationsRoute, briefAttempt]);
 
   const brief = demo ? sample : apiBrief ?? emptyBrief;
-  const request = demo ? "ready" : briefRequest;
-  const requestMessage = request === "loading"
+  const request = demo || apiBrief !== null ? "ready" : briefRequest;
+  const requestMessage = briefRequest === "loading"
     ? copy.briefRequest.loading
     : copy.briefRequest.error;
+  const demoTasks = [
+    ...brief.tasks.data.today,
+    ...brief.tasks.data.optional,
+    ...brief.tasks.data.future,
+    ...brief.tasks.data.pendingRules,
+  ];
+  const demoTask = demo ? demoTasks.find((task) => task.id === activeTaskId) ?? null : null;
+  const tasksForProject = [
+    ...brief.tasks.data.today,
+    ...brief.tasks.data.optional,
+    ...brief.tasks.data.future,
+    ...brief.tasks.data.pendingRules,
+  ];
+  const selectedProjectExists = project === "all"
+    || tasksForProject.some((task) =>
+      project === "unassigned" ? task.projectId === null : task.projectId === project,
+    );
+  useEffect(() => {
+    if (!selectedProjectExists) setProject("all");
+  }, [selectedProjectExists]);
 
   return (
     <div className="app-shell">
@@ -266,14 +330,26 @@ function App() {
           </div>
         </header>
         {integrationsRoute ? (
-          <div className="content"><IntegrationsView /></div>
+          <div className="content">
+            <div className="integration-page">
+              <div className="page-heading">
+                <div>
+                  <div className="eyebrow">{copy.integrations.eyebrow}</div>
+                  <h1 id="integrations-title">{copy.integrations.title}</h1>
+                  <p>{copy.integrations.intro}</p>
+                </div>
+              </div>
+              <TaskNotesSettings />
+              <IntegrationsView />
+            </div>
+          </div>
         ) : (
           <div className="content">
           {demo && <div className="demo-banner" role="status">{copy.demo.banner}</div>}
-          {!demo && request !== "ready" && (
-            <div className={`brief-request ${request}`} role="status">
+          {!demo && briefRequest !== "ready" && (
+            <div className={`brief-request ${briefRequest}`} role="status">
               <span>{requestMessage}</span>
-              {request === "error" && (
+              {briefRequest === "error" && (
                 <button type="button" onClick={retryBrief}>{copy.briefRequest.retry}</button>
               )}
             </div>
@@ -362,6 +438,7 @@ function App() {
               setProject={setProject}
               request={request}
               projects={brief.projects}
+              onOpenTask={(task) => setActiveTaskId(task.id)}
             />
             <BriefSection
               id="uwaga"
@@ -396,6 +473,18 @@ function App() {
           </div>
         )}
       </main>
+      {activeTaskId !== null && (
+        <TaskDetailDialog
+          key={`${demo ? "sample" : "api"}-${activeTaskId}`}
+          taskId={activeTaskId}
+          demo={demo}
+          demoTask={demoTask}
+          revision={briefRevision}
+          timezone={brief.timezone}
+          projects={brief.projects}
+          onClose={() => setActiveTaskId(null)}
+        />
+      )}
     </div>
   );
 }
@@ -558,12 +647,14 @@ function TasksSection({
   setProject,
   request,
   projects,
+  onOpenTask,
 }: {
   section: BriefPresentation["tasks"];
   project: string;
   setProject: (value: string) => void;
   request: RequestState;
   projects: Project[];
+  onOpenTask: (task: DisplayTask) => void;
 }) {
   const allTasks = [
     ...section.data.today,
@@ -572,16 +663,26 @@ function TasksSection({
     ...section.data.pendingRules,
   ];
   const visible = (group: TaskGroup) => section.data[group].filter(
-    (task) => project === "all" || task.projectId === project,
+    (task) => project === "all"
+      || (project === "unassigned" ? task.projectId === null : task.projectId === project),
   );
   const pendingRules = section.data.pendingRules.filter(
-    (task) => project === "all" || task.projectId === project,
+    (task) => project === "all"
+      || (project === "unassigned" ? task.projectId === null : task.projectId === project),
   );
   const shownProjects = projects.filter((candidate) =>
     allTasks.some((task) => task.projectId === candidate.id),
   );
+  const hasUnassigned = allTasks.some((task) => task.projectId === null);
   const rows = (tasks: DisplayTask[]) => tasks.length ? (
-    tasks.map((task) => <TaskRow key={task.id} task={task} projects={projects} />)
+    tasks.map((task) => (
+      <TaskRow
+        key={task.id}
+        task={task}
+        projects={projects}
+        onOpenTask={onOpenTask}
+      />
+    ))
   ) : (
     <p className="group-empty">
       {request === "ready"
@@ -612,11 +713,12 @@ function TasksSection({
         <select
           id="project-filter"
           value={project}
-          disabled={!shownProjects.length || request !== "ready"}
+          disabled={(!shownProjects.length && !hasUnassigned) || request !== "ready"}
           onChange={(event) => setProject(event.target.value)}
         >
           <option value="all">{copy.demo.all}</option>
           {shownProjects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+          {hasUnassigned && <option value="unassigned">{copy.demo.unassigned}</option>}
         </select>
       </div>
       <div className="task-group">
@@ -645,23 +747,34 @@ function TasksSection({
   );
 }
 
-function TaskRow({ task, projects }: { task: DisplayTask; projects: Project[] }) {
+function TaskRow({
+  task,
+  projects,
+  onOpenTask,
+}: {
+  task: DisplayTask;
+  projects: Project[];
+  onOpenTask: (task: DisplayTask) => void;
+}) {
   return (
     <article className="task-row" key={task.id}>
-      <h3>{task.title}</h3>
+      <h3>
+        <button
+          className="task-title-button"
+          type="button"
+          aria-haspopup="dialog"
+          aria-label={`${copy.taskDetails.title}: ${task.title}`}
+          onClick={() => onOpenTask(task)}
+        >
+          {task.title}
+        </button>
+      </h3>
       <p className="item-meta">
-        {task.projectId && (
-          <>
-            <ProjectName projectId={task.projectId} projects={projects} />
-            {" · "}
-          </>
-        )}
-        {task.sourceLabel && (
-          <>
-            {copy.provenance.source}: {task.sourceLabel} ·{" "}
-          </>
-        )}
-        {task.status}
+        {task.projectId
+          ? <ProjectName projectId={task.projectId} projects={projects} />
+          : copy.demo.unassigned}
+        {task.sourceLabel && <> · {copy.provenance.source}: {task.sourceLabel}</>}
+        {" · "}{task.status}
       </p>
       {task.badges.length > 0 && (
         <div className="task-detail">
@@ -674,6 +787,264 @@ function TaskRow({ task, projects }: { task: DisplayTask; projects: Project[] })
       )}
     </article>
   );
+}
+
+type DetailState =
+  | { kind: "loading"; previous: TaskDetailResponse | null }
+  | { kind: "ready"; value: TaskDetailResponse }
+  | { kind: "error"; previous: TaskDetailResponse | null }
+  | { kind: "removed" };
+
+function safeObsidianUrl(value: string | null): string | null {
+  if (value === null) return null;
+  try {
+    const url = new URL(value);
+    const keys = [...url.searchParams.keys()];
+    if (
+      url.protocol !== "obsidian:"
+      || url.hostname !== "open"
+      || url.pathname !== ""
+      || url.hash !== ""
+      || url.username !== ""
+      || url.password !== ""
+      || keys.length !== 2
+      || !keys.includes("vault")
+      || !keys.includes("file")
+      || url.searchParams.getAll("vault").length !== 1
+      || url.searchParams.getAll("file").length !== 1
+      || !url.searchParams.get("vault")
+      || !url.searchParams.get("file")
+    ) return null;
+    return value;
+  } catch {
+    return null;
+  }
+}
+
+function TaskDetailDialog({
+  taskId,
+  demo,
+  demoTask,
+  revision,
+  timezone,
+  projects,
+  onClose,
+}: {
+  taskId: string;
+  demo: boolean;
+  demoTask: DisplayTask | null;
+  revision: number;
+  timezone: string | null;
+  projects: Project[];
+  onClose: () => void;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const previousDetail = useRef<TaskDetailResponse | null>(null);
+  const [state, setState] = useState<DetailState>({ kind: "loading", previous: null });
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (dialog && !dialog.open) dialog.showModal();
+  }, []);
+
+  useEffect(() => {
+    if (demo) return;
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 5_000);
+    let active = true;
+    setState({ kind: "loading", previous: previousDetail.current });
+    fetch(`/api/tasks/${encodeURIComponent(taskId)}`, {
+      signal: controller.signal,
+      cache: "no-store",
+    }).then(async (response) => {
+      if (response.status === 404) {
+        if (active) {
+          previousDetail.current = null;
+          setState({ kind: "removed" });
+        }
+        return;
+      }
+      if (!response.ok) throw new Error("Task detail request failed");
+      const payload: unknown = await response.json();
+      const detail = parseTaskDetailResponse(payload);
+      if (detail.task.id !== taskId) throw new Error("Task detail identity mismatch");
+      if (active) {
+        previousDetail.current = detail;
+        setState({ kind: "ready", value: detail });
+      }
+    }).catch(() => {
+      if (active) setState({ kind: "error", previous: previousDetail.current });
+    }).finally(() => {
+      window.clearTimeout(timeout);
+    });
+    return () => {
+      active = false;
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [demo, revision, taskId]);
+
+  const detail = state.kind === "ready"
+    ? state.value
+    : state.kind === "loading" || state.kind === "error"
+      ? state.previous
+      : null;
+  const sourceUrl = detail ? safeObsidianUrl(detail.task.source.source_url) : null;
+  const close = () => dialogRef.current?.close();
+
+  return (
+    <dialog
+      className="task-dialog"
+      ref={dialogRef}
+      aria-labelledby="task-dialog-title"
+      onClose={onClose}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) close();
+      }}
+    >
+      <div className="task-dialog-header">
+        <h2 id="task-dialog-title">{copy.taskDetails.title}</h2>
+        <button
+          className="integration-button"
+          type="button"
+          autoFocus
+          onClick={close}
+        >
+          {copy.taskDetails.close}
+        </button>
+      </div>
+      {demo ? (
+        <div className="task-dialog-content">
+          <p className="integration-alert">{copy.taskDetails.sample}</p>
+          <dl className="task-detail-grid">
+            <dt>{copy.taskDetails.status}</dt>
+            <dd>{demoTask?.status ?? copy.taskDetails.removed}</dd>
+            <dt>{copy.taskDetails.project}</dt>
+            <dd>{demoTask?.projectId
+              ? projects.find((project) => project.id === demoTask.projectId)?.name ?? copy.taskDetails.noProject
+              : copy.taskDetails.noProject}</dd>
+            <dt>{copy.taskDetails.priority}</dt>
+            <dd>{demoTask?.priority ? copy.taskPriority[demoTask.priority] : "—"}</dd>
+            <dt>{copy.taskDetails.blocked}</dt>
+            <dd>{demoTask?.blocked ? copy.taskDetails.yes : copy.taskDetails.no}</dd>
+          </dl>
+          <p className="task-dialog-empty">{copy.taskDetails.missing}</p>
+        </div>
+      ) : (
+        <div className="task-dialog-content">
+          {state.kind === "loading" && !detail && (
+            <p role="status">{copy.taskDetails.loading}</p>
+          )}
+          {state.kind === "error" && (
+            <p className="integration-alert error" role="alert">{copy.taskDetails.retryError}</p>
+          )}
+          {state.kind === "removed" && (
+            <p className="integration-alert warning" role="status">{copy.taskDetails.removed}</p>
+          )}
+          {detail && (
+            <>
+              {(detail.stale || detail.source_state?.stale) && (
+                <p className="integration-alert warning" role="status">{copy.taskDetails.stale}</p>
+              )}
+              <dl className="task-detail-grid">
+                <dt>{copy.taskDetails.status}</dt>
+                <dd>{taskStatusLabel(detail.task.status)}</dd>
+                {detail.task.source_status && (
+                  <>
+                    <dt>{copy.taskDetails.sourceStatus}</dt>
+                    <dd>{detail.task.source_status}</dd>
+                  </>
+                )}
+                <dt>{copy.taskDetails.priority}</dt>
+                <dd>{detail.task.priority ? copy.taskPriority[detail.task.priority] : "—"}</dd>
+                <dt>{copy.taskDetails.blocked}</dt>
+                <dd>{detail.task.blocked ? copy.taskDetails.yes : copy.taskDetails.no}</dd>
+                <dt>{copy.taskDetails.project}</dt>
+                <dd>{detail.project?.name ?? copy.taskDetails.noProject}</dd>
+                {detail.task.deadline && (
+                  <>
+                    <dt>{copy.taskDetails.deadline}</dt>
+                    <dd>{formatTaskTemporal(detail.task.deadline, timezone)}</dd>
+                  </>
+                )}
+                {detail.task.planned_for && (
+                  <>
+                    <dt>{copy.taskDetails.plannedFor}</dt>
+                    <dd>{formatTaskDate(detail.task.planned_for, timezone)}</dd>
+                  </>
+                )}
+                {detail.task.opportunity_for && (
+                  <>
+                    <dt>{copy.taskDetails.opportunityFor}</dt>
+                    <dd>{formatTaskDate(detail.task.opportunity_for, timezone)}</dd>
+                  </>
+                )}
+                {detail.task.tags.length > 0 && (
+                  <>
+                    <dt>{copy.taskDetails.tags}</dt>
+                    <dd>{detail.task.tags.join(", ")}</dd>
+                  </>
+                )}
+                {detail.task.source_created_at && (
+                  <>
+                    <dt>{copy.taskDetails.created}</dt>
+                    <dd>{formatTaskInstant(detail.task.source_created_at, timezone)}</dd>
+                  </>
+                )}
+                {detail.task.source_updated_at && (
+                  <>
+                    <dt>{copy.taskDetails.updated}</dt>
+                    <dd>{formatTaskInstant(detail.task.source_updated_at, timezone)}</dd>
+                  </>
+                )}
+                {detail.task.source_location && (
+                  <>
+                    <dt>{copy.taskDetails.sourcePath}</dt>
+                    <dd className="task-source-path">{detail.task.source_location}</dd>
+                  </>
+                )}
+              </dl>
+              {sourceUrl && (
+                <a className="integration-button task-source-link" href={sourceUrl}>
+                  {copy.taskDetails.openSource}
+                </a>
+              )}
+              <section className="task-description">
+                <h3>{copy.taskDetails.descriptionTitle}</h3>
+                {detail.description
+                  ? <pre>{detail.description}</pre>
+                  : <p className="task-dialog-empty">{copy.taskDetails.missing}</p>}
+              </section>
+            </>
+          )}
+        </div>
+      )}
+    </dialog>
+  );
+}
+
+function formatTaskDate(value: string, timezone: string | null): string {
+  if (timezone === null) return value;
+  return new Intl.DateTimeFormat("pl-PL", { dateStyle: "medium", timeZone: timezone })
+    .format(new Date(`${value}T00:00:00.000Z`));
+}
+
+function formatTaskInstant(value: string, timezone: string | null): string {
+  if (timezone === null) return value;
+  return new Intl.DateTimeFormat("pl-PL", {
+    dateStyle: "medium",
+    timeStyle: "short",
+    timeZone: timezone,
+  }).format(new Date(value));
+}
+
+function formatTaskTemporal(
+  value: { kind: "date"; value: string } | { kind: "instant"; value: string },
+  timezone: string | null,
+): string {
+  return value.kind === "date"
+    ? formatTaskDate(value.value, timezone)
+    : formatTaskInstant(value.value, timezone);
 }
 
 createRoot(document.getElementById("root")!).render(<App />);

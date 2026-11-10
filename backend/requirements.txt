@@ -27,3 +27,4 @@ requests==2.33.0
 requests-oauthlib==2.0.0
 rsa==4.9.1
 urllib3==2.8.0
+PyYAML==6.0.2

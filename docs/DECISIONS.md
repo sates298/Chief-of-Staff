@@ -24,7 +24,7 @@ The sidebar retains the Daily Brief destination. Its sections are reached by scr
 
 Retain all seven Daily Brief sections and their existing grid order. Rename the priorities panel to `Zadania`. Present daily work under `Na dziś`, with collapsed `Jeśli będzie okazja` and `Nadchodzące` groups. A local project filter applies to all task groups. Project identity is shown by the name and a consistent text color, without coloring entire task rows or their backgrounds.
 
-Workflow status is independent of daily intention. Preserve the distinction between a deadline, the user's explicit plan, and a CoS suggestion. Neither `todo` nor `in progress` implies a task belongs in today's plan. Source-specific classification rules remain unresolved until integrations are designed.
+Workflow status is independent of daily intention. Preserve the distinction between a deadline, the user's explicit plan, and a CoS suggestion. Neither `todo` nor `in progress` creates a planned date. Amended on 2026-11-09: In progress explicitly qualifies for Daily Brief Today as display policy; the approved TaskNotes grouping is in the [task plan](plans/TASK_PLAN.md#6-daily-brief-and-detail-behavior).
 
 ## 2026-11-05: Explicit sample view for reviewing the layout (accepted for this iteration)
 
@@ -38,7 +38,7 @@ Rationale: replaceable integrations and reusable data outside the first dashboar
 
 ## 2026-11-06: Domain roadmap scope and first connected delivery (accepted planning choices; not implemented)
 
-Create scaffold-first plans with a roadmap through connected operation and later MVP capabilities. Target local single-user Docker with SQLite. Start tasks with TaskNotes, email with Gmail / Google Workspace, and calendars with Google before iCloud. TaskNotes access remains explicitly undecided.
+Create scaffold-first plans with a roadmap through connected operation and later MVP capabilities. Target local single-user Docker with SQLite. Start tasks with TaskNotes, email with Gmail / Google Workspace, and calendars with Google before iCloud. TaskNotes access was undecided at this checkpoint; superseded by the 2026-11-09 TaskNotes MVP decision below.
 
 Defer AI from initial delivery. Narrative generation and AI suggestions must remain unavailable, not fabricated; a non-AI morning baseline is a separate unresolved decision. This is not a claim that the full AI-powered product is delivered. Provider data access/acquisition, provider schemas, content retention/deletion, date/grouping/relevance rules and subsequent providers require their documented decisions/evidence; credential protection for local Google account authorization is a separate accepted implementation.
 
@@ -76,10 +76,22 @@ OAuth failures after consent may leave a Google permission. CoS does not automat
 
 The local management status GET requires the exact `X-CoS-Request: integrations` header before allocating a browser session; no CORS is enabled, and the bounded session limit returns capacity failure instead of evicting valid sessions. Status and successful authorization-start responses renew the cookie. The existing global lock serializes low-volume single-user callback, refresh, and disconnect operations as an accepted tradeoff; no concurrency framework is introduced.
 
-Still open: coordinator verification of this implementation; employer permission and Workspace admin policy for company accounts; permitted provider content, retention/deletion and SQLite backup/restore before any content ingestion. Permission to read content is not permission to persist all bodies indefinitely.
+Still open: coordinator verification of this implementation; employer permission and Workspace admin policy for company accounts; Calendar/Gmail permitted content and retention. TaskNotes body/cache/deletion and manual SQLite backup policy were separately approved on 2026-11-09, but local access/privacy and backup/restore proof remain prerequisites before importing content.
 
 ## 2026-11-07: Product direction beyond the read-only Daily Brief (accepted direction; not implemented)
 
 Deliver the connected, read-only, non-AI Daily Brief first. Afterwards, the product may grow into a cross-provider task workspace, a personal daily plan stored in CoS, selected manual task actions, Busy-block calendar automation and AI assistance, in the order given in the [roadmap](ROADMAP.md). The source systems stay authoritative; CoS is not a replacement task manager or mail client.
 
 Each write capability needs its own approved design before implementation: provider write interface, minimal permissions, allowed operations, concurrency/failure handling, readback verification and privacy limits. Read access approved so far does not imply write access. AI may only propose; mutations run through a separate validated execution path that AI cannot reach. How write credentials are separated from the read-only grants is an open decision.
+
+## 2026-11-09: TaskNotes-first read-only MVP (accepted requirements; not implemented)
+
+TaskNotes precedes Calendar acquisition as the first connected provider slice. Read all non-archived tasks from a locally configured read-only task directory, including subfolders, without requiring Obsidian to run. Exclude the user's configured auto-archive folder, not completed tasks by assumption. Filename is the source ID: renaming is explicitly accepted as a new task. Actual source settings, uniqueness, task recognition and Docker/iCloud read access still require discovery; macOS denied the attempted directory inspection.
+
+Approve provider-neutral task attributes and projects as specified in [the task implementation plan](plans/TASK_PLAN.md#3-unified-task-and-project-contracts): single optional Project, optional deadline/priority, Backlog/Todo/In progress/Done/Canceled, preserved original values and a separate blocked flag. Explicit TaskNotes blocked maps to Backlog + blocked; dependency blocking preserves workflow stage. Distinct TaskNotes project references automatically map to separate CoS Projects; no cross-provider name-based merge.
+
+Approve the [Daily Brief rules and task metric](plans/TASK_PLAN.md#6-daily-brief-and-detail-behavior), full own-body task details with source navigation, one-minute visible refresh and independent Integracje source status. No linked/embedded/project note bodies or blocker/dependent lists. No source mutations, AI, task workspace or additional providers are included.
+
+Current non-archived task metadata/bodies may be cached without version history. Verified archival/deletion removes the live cache; failures preserve stale data, not fake deletions. Manual local SQLite backup/restore is sufficient for MVP; snapshots retain removed content until user deletion. Read-only access, local privacy safeguards and actual backup/restore remain pre-import evidence gates; this decision does not authorize Calendar/Gmail content or credential-key recovery.
+
+Rationale: deliver useful real task data on the existing dashboard while preserving source ownership and reusable task contracts. Consequences: file rename loses identity by design, full bodies require safe detail-only presentation, and both acquisition and frontend refresh must satisfy freshness. The [task plan](plans/TASK_PLAN.md) distinguishes approved requirements, proposed implementation choices and remaining technical evidence.

@@ -10,7 +10,7 @@ from app.domain.calendars import EventStatus, EventSpan
 from app.domain.common import Availability, SourceRef, SourceState, StrictModel, TemporalValue
 from app.domain.emails import EmailAddress
 from app.domain.projects import Project
-from app.domain.tasks import TaskStatus
+from app.domain.tasks import TaskPriority, TaskStatus
 
 
 class ReasonCode(str, Enum):
@@ -48,10 +48,30 @@ class TaskItem(StrictModel):
     source: SourceRef
     title: str
     status: TaskStatus
+    source_status: str | None = None
+    blocked: bool
+    priority: TaskPriority | None = None
     deadline: TemporalValue | None = None
     planned_for: date | None = None
     opportunity_for: date | None = None
     project_id: str | None = None
+
+
+class TaskDetailItem(TaskItem):
+    source_priority: str | None = None
+    tags: list[str]
+    source_created_at: AwareDatetime | None = None
+    source_updated_at: AwareDatetime | None = None
+    source_collection_ref: str | None = None
+    source_location: str | None = None
+
+
+class TaskDetailResponse(StrictModel):
+    task: TaskDetailItem
+    description: str | None
+    project: Project | None
+    source_state: SourceState | None
+    stale: bool
 
 
 class TaskSectionData(StrictModel):
