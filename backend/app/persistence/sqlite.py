@@ -408,6 +408,19 @@ def _active_scopes(states: Sequence[SourceState]) -> set[tuple[str, str]]:
         if state.phase != SourcePhase.DISABLED
     }
 
+
+def _tasknotes_scope_is_current(
+    connection: sqlite3.Connection, account_id: str, scope: str
+) -> bool:
+    row = connection.execute(
+        """SELECT configuration_json, scope_id
+           FROM tasknotes_configuration WHERE singleton_id = 1"""
+    ).fetchone()
+    if row is None or row["scope_id"] != scope:
+        return False
+    configuration = TaskNotesConfiguration.model_validate_json(row["configuration_json"])
+    return configuration.enabled and configuration.source_key == account_id
+
 def _validate_states(
     states: Sequence[SourceState],
     capability: str,
@@ -977,7 +990,9 @@ class SQLiteStore:
         namespace: str,
         scope: str,
         complete: bool,
-    ) -> None:
+        require_current_tasknotes_scope: bool = False,
+    ) -> bool:
+        """Write one task-source reconciliation; return False if the scope was deselected."""
         task_values = [Task.model_validate(value) for value in tasks]
         project_values = [Project.model_validate(value) for value in projects]
         mapping_values = [TaskProjectMapping.model_validate(value) for value in project_mappings]
@@ -1010,6 +1025,11 @@ class SQLiteStore:
         with closing(self._connect()) as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
+                if require_current_tasknotes_scope and not _tasknotes_scope_is_current(
+                    connection, account_id, scope
+                ):
+                    connection.execute("ROLLBACK")
+                    return False
                 if not complete:
                     previous = connection.execute(
                         """SELECT * FROM source_states
@@ -1070,6 +1090,8 @@ class SQLiteStore:
             except Exception:
                 connection.execute("ROLLBACK")
                 raise
+        return True
+
     def write_calendars(
         self,
         calendars: Sequence[Calendar],

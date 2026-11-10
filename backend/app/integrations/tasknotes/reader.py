@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from uuid import NAMESPACE_URL, uuid5
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -1232,7 +1232,8 @@ class TaskNotesReader:
                 source_location = relative_path
                 file_in_vault = posixpath.join(configuration.source_relative_prefix, source_location)
                 source_url = "obsidian://open?" + urlencode(
-                    {"vault": configuration.vault_name, "file": file_in_vault}
+                    {"vault": configuration.vault_name, "file": file_in_vault},
+                    quote_via=quote,
                 )
                 source = SourceRef(
                     account_id=configuration.source_key,

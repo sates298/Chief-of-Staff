@@ -278,13 +278,6 @@ class TaskNotesSync:
             await self._save_failure(stored, "tasknotes_read_failed", attempted_at)
             return
 
-        current = await asyncio.to_thread(self._store.tasknotes_configuration)
-        if (
-            current is None
-            or not current.configuration.enabled
-            or current.scope_id != stored.scope_id
-        ):
-            return
         if not scan.complete:
             await self._save_failure(
                 stored,
@@ -313,14 +306,12 @@ class TaskNotesSync:
             namespace=TASKNOTES_NAMESPACE,
             scope=stored.scope_id,
             complete=True,
+            require_current_tasknotes_scope=True,
         )
 
     async def _save_pending(
         self, stored: StoredTaskNotesConfiguration, attempted_at: datetime
     ) -> bool:
-        current = await asyncio.to_thread(self._store.tasknotes_configuration)
-        if current is None or not current.configuration.enabled or current.scope_id != stored.scope_id:
-            return False
         previous = await asyncio.to_thread(
             self._store.task_source_states,
             stored.configuration.source_key or "tasknotes",
@@ -340,7 +331,7 @@ class TaskNotesSync:
             last_success_at=previous_state.last_success_at if previous_state else None,
             stale=previous_state.last_success_at is not None if previous_state else False,
         )
-        await asyncio.to_thread(
+        return await asyncio.to_thread(
             self._store.reconcile_tasks,
             (),
             (),
@@ -350,8 +341,8 @@ class TaskNotesSync:
             namespace=TASKNOTES_NAMESPACE,
             scope=stored.scope_id,
             complete=False,
+            require_current_tasknotes_scope=True,
         )
-        return True
 
     async def _save_failure(
         self,
@@ -360,9 +351,6 @@ class TaskNotesSync:
         attempted_at: datetime | None = None,
     ) -> None:
         captured_at = attempted_at or self._now()
-        current = await asyncio.to_thread(self._store.tasknotes_configuration)
-        if current is None or not current.configuration.enabled or current.scope_id != stored.scope_id:
-            return
         previous = await asyncio.to_thread(
             self._store.task_source_states,
             stored.configuration.source_key or "tasknotes",
@@ -391,6 +379,7 @@ class TaskNotesSync:
             namespace=TASKNOTES_NAMESPACE,
             scope=stored.scope_id,
             complete=False,
+            require_current_tasknotes_scope=True,
         )
 
     @staticmethod

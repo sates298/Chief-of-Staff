@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 from unittest.mock import patch
 
 from pydantic import ValidationError
@@ -150,8 +150,10 @@ class TaskNotesTests(unittest.TestCase):
         self.assertEqual(task.id, entity_id(task.source))
         self.assertEqual(len(scan.projects), 1)
         self.assertEqual(scan.projects[0].name, "Project Alpha")
-        query = parse_qs(urlsplit(task.source.source_url or "").query)
-        self.assertEqual(query, {"vault": ["Synthetic Vault"], "file": ["Tasks/Inbox/plan.md"]})
+        self.assertEqual(
+            urlsplit(task.source.source_url or "").query,
+            "vault=Synthetic%20Vault&file=Tasks%2FInbox%2Fplan.md",
+        )
 
     def test_explicit_null_priority_preserves_the_source_value(self) -> None:
         mappings = self.mappings()
@@ -908,6 +910,56 @@ class TaskNotesTests(unittest.TestCase):
         assert recovered is not None
         self.assertEqual(recovered.description, "Synthetic task body.")
         self.assertEqual(recovered.source_state.phase, SourcePhase.READY)
+
+    def test_scan_committed_after_deselection_does_not_reactivate_old_scope(self) -> None:
+        self.write_task("Inbox/plan.md")
+        store = SQLiteStore(Path(self.temporary.name) / "deselect.sqlite3")
+        store.initialize()
+        selected = store.save_tasknotes_configuration(self.configuration(self.root), NOW)
+        scan = self.reader.read(
+            self.configuration(self.root), scope_id=selected.scope_id, observed_at=NOW
+        )
+        self.assertTrue(scan.complete, scan.diagnostics)
+
+        def commit_scan() -> bool:
+            return store.reconcile_tasks(
+                scan.tasks,
+                scan.projects,
+                scan.project_mappings,
+                [
+                    SourceState(
+                        connection_id="tasknotes:fixture-source",
+                        account_id="fixture-source",
+                        capability="tasks",
+                        scope=selected.scope_id,
+                        phase=SourcePhase.READY,
+                        last_attempt_at=NOW,
+                        last_success_at=NOW,
+                    )
+                ],
+                account_id="fixture-source",
+                namespace="tasknotes",
+                scope=selected.scope_id,
+                complete=True,
+                require_current_tasknotes_scope=True,
+            )
+
+        self.assertTrue(commit_scan())
+        self.assertEqual(len(store.read_snapshot(NOW).tasks.items), 1)
+        deselected = store.save_tasknotes_configuration(
+            self.configuration(self.root, excluded_relative_paths=["Templates", "Inbox"]),
+            NOW,
+        )
+        self.assertNotEqual(deselected.scope_id, selected.scope_id)
+
+        # A scan that started before the deselection commits afterwards.
+        self.assertFalse(commit_scan())
+
+        self.assertEqual(store.read_snapshot(NOW).tasks.items, [])
+        self.assertEqual(
+            [state.phase for state in store.task_source_states("fixture-source", selected.scope_id, NOW)],
+            [SourcePhase.DISABLED],
+        )
 
 
 if __name__ == "__main__":

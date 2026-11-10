@@ -193,3 +193,16 @@ The new archive/mapping support and coordinator corrections were exercised with 
 Remaining unverified: editing/renaming/archiving a real note and measuring its already-open-dashboard update, real iCloud eviction/permission loss or indefinitely blocked reads, actual host-side Obsidian URI launch, and additional deadline/recurrence/multi-project formats absent from the current inbox. The source was not modified to manufacture these scenarios; synthetic failure/privacy cases remain covered by tests. Current local readability is proved, not a guarantee of future iCloud hydration or cloud-delivery timing.
 
 The local stack remains connected at <http://127.0.0.1:18081/>. Ordinary `docker compose up -d` retains the privately configured task and archive-metadata overrides. The base configuration remains source-free for fresh installs. No commit, merge, push, Keychain change or source-system mutation was performed.
+
+## TaskNotes reconciliation and source-link safeguards — 2026-11-10
+
+The pending fixes encode Obsidian source-link query values using percent escapes (including `%20` for spaces) and validate the selected/enabled TaskNotes scope inside the same SQLite write transaction as reconciliation. Successful, pending and failed acquisition writes use that guard, so an older scan cannot reactivate a deselected scope.
+
+Verification before commit:
+
+- The current checkout passed all 120 backend tests in the non-root Linux runtime, with no skips, using a read-only checkout mount. The native macOS run also completed: 120 tests run, one platform-dependent skip.
+- Frontend typecheck and production build passed; the locally configured Compose stack validated.
+- A disposable source -> scheduled acquisition -> SQLite -> Daily Brief/detail smoke exercised the current checkout. Source URLs preserved spaces and literal `+` characters under URI percent decoding. A scan committed after selection changed was rejected, the old scope stayed disabled, and the synthetic source content fingerprint stayed unchanged.
+- The existing running app returned healthy API output and ready task data: task metric 2, no pending-rule records. These checks did not redeploy the pending code; the disposable smoke and Linux suite above exercised the exact checkout being committed. The inspected ten-minute backend log window contained no entries.
+
+No real task, saved integration setting, credential or Keychain item was modified. Actual host-side Obsidian URI launch remains unverified; query construction and consumer-side percent decoding were exercised instead.
