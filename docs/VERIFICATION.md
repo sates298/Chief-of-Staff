@@ -134,3 +134,19 @@ Scope: reusable AES-GCM credential-file protection, explicit macOS Keychain key 
 | Cleanup and remaining gates | The review stack is restored to its base/no-client configuration with no connected accounts. Disposable OAuth client, Keychain and credential fixtures were removed. Provider-content retention/deletion and SQLite backup/restore remain unresolved and block Calendar/Gmail ingestion. Key backup/recovery is separately deferred. |
 
 Implementation and local verification are complete; live Google acceptance is not. A user-owned Desktop OAuth client file and human consent are still required to verify Google's redirect acceptance, real token exchange, refresh and revocation. No Calendar source is connected and no remote CI, live provider synchronization or production Keychain reset is claimed.
+
+## Native OAuth form Origin correction — 2026-11-12
+
+The first personal setup exposed `origin_rejected` on the native Google authorization form. An isolated Chromium form probe showed that `Referrer-Policy: no-referrer` produces `Origin: null`, while `same-origin` preserves the exact origin. nginx now applies `same-origin` to UI pages and explicitly retains `no-referrer` on both API locations, including the callback. Backend Origin, Host, CSRF, state and PKCE validation were not relaxed.
+
+| Check | Observed result |
+| --- | --- |
+| Gates | Frontend typecheck/build passed; 89 backend tests passed in a network-disabled disposable container without production volumes or credentials. Google-enabled Compose configuration and deployed `nginx -t` passed. |
+| Deployment | Only the frontend was rebuilt/recreated in `cos-security-review`. The backend remained unlocked with the user-owned Desktop client configured and zero connected accounts. |
+| Actual native form | Chromium clicked the real enabled Connect button. The request sent `Origin: http://127.0.0.1:19180` and received HTTP 303 toward `accounts.google.com`, with S256 PKCE and the canonical callback. Outbound Google navigation was deliberately aborted before contacting Google. |
+| Effective response policies | The UI returned `same-origin`; management status and callback responses returned only `no-referrer` policy values. An invalid-state callback redirected to a clean result URL without its code/state canaries. |
+| Fail-closed behavior | Missing, `null`, and hostile origins still returned HTTP 403 `origin_rejected`; canonical Origin with invalid CSRF returned HTTP 403 `csrf_rejected`. |
+| UI | Light desktop and dark 390px layouts were inspected visually. Narrow viewport and scroll widths were both 390; Connect stayed enabled and browser error inspection was empty. |
+| Logs | Actual authorization POST logged HTTP 303; deliberate Origin/CSRF rejection probes logged HTTP 403. No traceback or callback code/state canaries appeared in the inspected service logs. |
+
+This verifies authorization initiation, not Google's acceptance or the live credential lifecycle. Human consent, token exchange, refresh and revocation remain unverified; Calendar acquisition remains out of scope. Native-browser form submission must remain part of header-change verification: API tests with explicit Origin headers alone miss this failure.
