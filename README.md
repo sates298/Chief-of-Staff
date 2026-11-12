@@ -6,7 +6,7 @@ A read-only Daily Brief over typed SQLite snapshots. The base configuration is s
 
 All seven sections remain on one manually scrolled page: AI summary, four overview metrics, timeline and tasks side by side, attention and messages below, then changes since morning across the full width. Narrow screens stack the cards.
 
-The task panel keeps the three product groups `Na dziś`, `Jeśli będzie okazja`, and `Nadchodzące`. Optional and future groups start collapsed. Records without approved grouping rules stay inspectable in a separate pending-rules diagnostic; they are not assigned to a product group. A project filter scopes task groups, and project colors remain consistent in light and dark themes. Status, deadline, and explicit daily plans remain independent; suggestion badges appear only in the opt-in illustrative sample. There are no task completion or editing controls.
+The task panel keeps the three product groups `Na dziś`, `Jeśli będzie okazja`, and `Nadchodzące`. Optional and future groups start collapsed. Records without approved grouping rules stay inspectable in a separate pending-rules diagnostic; they are not assigned to a product group. A project filter scopes task groups. Task-row project names use distinct tinted highlights, retained in this browser across filtering, refresh, reload and light/dark themes. Any cached task not Done/Canceled reserves its project's color, including hidden Backlog and later deadlines; unknown statuses conservatively retain it. Projects with only terminal tasks or no tasks release their colors for reuse without recoloring the remaining active projects. Sample colors are stored separately. Priority is a line-height colored dot with a Polish label on hover or keyboard focus; an unset priority has no dot. Status, deadline, and explicit daily plans remain independent; suggestion badges appear only in the opt-in illustrative sample. There are no task completion or editing controls.
 
 Use **Pokaż przykład** or append `?demo=1` to inspect illustrative tasks, calendar events, messages, and changes. The sample banner distinguishes these fixtures from source data. Return to the normal view with the provided control. Normal mode fetches `GET /api/daily-brief` and never falls back to sample data; sample mode is frontend-only.
 
@@ -134,6 +134,7 @@ Use `http://127.0.0.1:5173`; Vite preserves the browser `Host` while proxying `/
 cd frontend
 npm run typecheck
 npm run build
+node --experimental-strip-types --test src/project-colors.test.mjs
 ```
 
 ```sh

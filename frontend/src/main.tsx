@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { CSSProperties } from "react";
 import { createRoot } from "react-dom/client";
 import { copy } from "./copy";
 import {
@@ -21,6 +22,8 @@ import type {
 import { sample } from "./sample";
 import { IntegrationsView } from "./integrations";
 import { TaskNotesSettings } from "./tasknotes";
+import { allocateProjectColorSlots, projectHueForSlot } from "./project-colors";
+import type { ProjectColorSlots } from "./project-colors";
 import "./styles.css";
 
 type IconName =
@@ -103,6 +106,33 @@ function initialTheme(): Theme {
   } catch {
     return "light";
   }
+}
+
+function useProjectColorSlots(
+  activeIds: string[], storageKey: string, ready: boolean,
+): ProjectColorSlots {
+  const [savedSlots] = useState<unknown>(() => {
+    try {
+      return JSON.parse(localStorage.getItem(storageKey) ?? "{}");
+    } catch {
+      return {};
+    }
+  });
+  const cache = useRef(savedSlots);
+  const slots = useMemo(
+    () => ready ? allocateProjectColorSlots(activeIds, cache.current) : {},
+    [activeIds, ready],
+  );
+  useEffect(() => {
+    if (!ready) return;
+    cache.current = slots;
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(slots));
+    } catch {
+      /* Keep session assignments when browser storage is unavailable. */
+    }
+  }, [slots, storageKey, ready]);
+  return slots;
 }
 
 function App() {
@@ -433,6 +463,9 @@ function App() {
               projects={brief.projects}
             />
             <TasksSection
+              key={demo ? "demo" : "live"}
+              activeProjectIds={brief.activeTaskProjectIds}
+              colorStorageKey={`task-project-colors:${demo ? "demo" : "live"}`}
               section={brief.tasks}
               project={project}
               setProject={setProject}
@@ -519,11 +552,24 @@ function SectionStatus({
   );
 }
 
-function ProjectName({ projectId, projects }: { projectId: string; projects: Project[] }) {
+function ProjectName({
+  projectId,
+  projects,
+  taskHue,
+}: {
+  projectId: string;
+  projects: Project[];
+  taskHue?: number;
+}) {
   const project = projects.find((candidate) => candidate.id === projectId);
   if (!project) return null;
   return (
-    <span className="project" style={project.display_color ? { color: project.display_color } : undefined}>
+    <span
+      className={`project${taskHue === undefined ? "" : " task-project-chip"}`}
+      style={taskHue === undefined
+        ? project.display_color ? { color: project.display_color } : undefined
+        : { "--task-project-hue": taskHue } as CSSProperties}
+    >
       {project.name}
     </span>
   );
@@ -647,6 +693,8 @@ function TasksSection({
   setProject,
   request,
   projects,
+  activeProjectIds,
+  colorStorageKey,
   onOpenTask,
 }: {
   section: BriefPresentation["tasks"];
@@ -654,8 +702,13 @@ function TasksSection({
   setProject: (value: string) => void;
   request: RequestState;
   projects: Project[];
+  activeProjectIds: string[];
+  colorStorageKey: string;
   onOpenTask: (task: DisplayTask) => void;
 }) {
+  const colorSlots = useProjectColorSlots(
+    activeProjectIds, colorStorageKey, request === "ready" && section.availability !== null,
+  );
   const allTasks = [
     ...section.data.today,
     ...section.data.optional,
@@ -680,6 +733,8 @@ function TasksSection({
         key={task.id}
         task={task}
         projects={projects}
+        projectHue={task.projectId !== null && colorSlots[task.projectId] !== undefined
+          ? projectHueForSlot(colorSlots[task.projectId]) : undefined}
         onOpenTask={onOpenTask}
       />
     ))
@@ -750,15 +805,29 @@ function TasksSection({
 function TaskRow({
   task,
   projects,
+  projectHue,
   onOpenTask,
 }: {
   task: DisplayTask;
   projects: Project[];
+  projectHue?: number;
   onOpenTask: (task: DisplayTask) => void;
 }) {
   return (
     <article className="task-row" key={task.id}>
-      <h3>
+      <h3 className="task-heading">
+        {task.priority && (
+          <span
+            className={`priority-indicator priority-${task.priority}`}
+            tabIndex={0}
+            role="img"
+            aria-label={`${copy.taskDetails.priority}: ${copy.taskPriority[task.priority]}`}
+          >
+            <span className="priority-tooltip" aria-hidden="true">
+              {copy.taskDetails.priority}: {copy.taskPriority[task.priority]}
+            </span>
+          </span>
+        )}
         <button
           className="task-title-button"
           type="button"
@@ -771,7 +840,7 @@ function TaskRow({
       </h3>
       <p className="item-meta">
         {task.projectId
-          ? <ProjectName projectId={task.projectId} projects={projects} />
+          ? <ProjectName projectId={task.projectId} projects={projects} taskHue={projectHue} />
           : copy.demo.unassigned}
         {task.sourceLabel && <> · {copy.provenance.source}: {task.sourceLabel}</>}
         {" · "}{task.status}

@@ -25,7 +25,8 @@ from app.domain.common import (
     entity_id,
 )
 from app.domain.emails import EmailMessage
-from app.domain.tasks import Task
+from app.domain.projects import Project
+from app.domain.tasks import Task, TaskStatus
 from app.persistence.sqlite import SQLiteStore
 
 
@@ -135,6 +136,7 @@ class DailyBriefTests(unittest.TestCase):
         self.assertIsNone(brief.timezone)
         self.assertEqual(brief.sources, [])
         self.assertEqual(brief.projects, [])
+        self.assertEqual(brief.active_task_project_ids, [])
         self.assertEqual(brief.summary.availability.value, "disabled")
         self.assertEqual(brief.summary.reason_code, ReasonCode.AI_DEFERRED)
         self.assertIsNone(brief.summary.data.narrative)
@@ -183,6 +185,115 @@ class DailyBriefTests(unittest.TestCase):
         self.assertEqual(brief.tasks.reason_code, ReasonCode.TASK_RULES_NOT_CONFIGURED)
         self.assertIsNone(brief.metrics.tasks.value)
         self.assertEqual(brief.metrics.tasks.availability.value, "pending")
+
+    def test_active_task_project_ids_reserve_hidden_work_and_track_status(
+        self,
+    ) -> None:
+        project_ids = (
+            "backlog-project",
+            "far-future-project",
+            "unknown-project",
+            "done-only-project",
+            "canceled-only-project",
+            "transition-project",
+            "empty-project",
+        )
+        self.store.write_projects(
+            [Project(id=project_id, name=project_id) for project_id in project_ids]
+        )
+
+        def make_task(
+            external_id: str,
+            status: TaskStatus,
+            project_id: str | None,
+            deadline: DateValue | None = None,
+        ) -> Task:
+            source = SourceRef(
+                account_id="account-1",
+                resource_kind="task",
+                namespace="tasks",
+                external_id=external_id,
+            )
+            return Task(
+                id=entity_id(source),
+                source=source,
+                title=external_id,
+                status=status,
+                project_id=project_id,
+                deadline=deadline,
+            )
+
+        backlog = make_task("backlog", TaskStatus.BACKLOG, "backlog-project")
+        duplicate_backlog = make_task(
+            "duplicate-backlog", TaskStatus.BACKLOG, "backlog-project"
+        )
+        far_future = make_task(
+            "far-future",
+            TaskStatus.TODO,
+            "far-future-project",
+            DateValue(value=date(2026, 12, 1)),
+        )
+        unknown = make_task("unknown", TaskStatus.UNKNOWN, "unknown-project")
+        projectless = make_task("projectless", TaskStatus.TODO, None)
+        tasks = [
+            backlog,
+            duplicate_backlog,
+            far_future,
+            unknown,
+            projectless,
+            make_task("done", TaskStatus.DONE, "done-only-project"),
+            make_task("canceled", TaskStatus.CANCELED, "canceled-only-project"),
+            make_task("transition", TaskStatus.DONE, "transition-project"),
+        ]
+        self.store.write_tasks(
+            tasks, [source_state("tasks", "tasks", SourcePhase.READY, NOW)]
+        )
+
+        brief = self.compose("Europe/Warsaw")
+
+        self.assertEqual(
+            brief.active_task_project_ids,
+            ["backlog-project", "far-future-project", "unknown-project"],
+        )
+        displayed_task_ids = {
+            item.id
+            for group in (
+                brief.tasks.data.today,
+                brief.tasks.data.optional,
+                brief.tasks.data.future,
+                brief.tasks.data.pending_rules,
+            )
+            for item in group
+        }
+        self.assertNotIn(backlog.id, displayed_task_ids)
+        self.assertNotIn(duplicate_backlog.id, displayed_task_ids)
+        self.assertNotIn(far_future.id, displayed_task_ids)
+        self.assertIn(unknown.id, displayed_task_ids)
+        self.assertIn(projectless.id, displayed_task_ids)
+        self.assertNotIn("done-only-project", brief.active_task_project_ids)
+        self.assertNotIn("canceled-only-project", brief.active_task_project_ids)
+        self.assertNotIn("empty-project", brief.active_task_project_ids)
+        self.assertNotIn("transition-project", brief.active_task_project_ids)
+
+        active_transition = make_task(
+            "transition", TaskStatus.TODO, "transition-project"
+        )
+        self.store.write_tasks(
+            [active_transition],
+            [source_state("tasks", "tasks", SourcePhase.READY, NOW)],
+        )
+
+        updated_brief = self.compose("Europe/Warsaw")
+
+        self.assertEqual(
+            updated_brief.active_task_project_ids,
+            [
+                "backlog-project",
+                "far-future-project",
+                "transition-project",
+                "unknown-project",
+            ],
+        )
 
     def test_calendar_read_without_timezone_does_not_claim_today_or_zero_meetings(self) -> None:
         calendar_source = SourceRef(

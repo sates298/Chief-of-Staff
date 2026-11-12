@@ -128,6 +128,7 @@ export type DailyBriefResponse = {
   assembled_at: string;
   sources: SourceState[];
   projects: Project[];
+  active_task_project_ids: string[];
   summary: Section<{ narrative: string | null; generated_at: string | null }>;
   metrics: {
     meetings: Metric;
@@ -158,7 +159,6 @@ export type Badge = {
     | "opportunity"
     | "suggestion"
     | "ignore"
-    | "priority"
     | "blocked"
     | "action_required"
     | "worth_reading"
@@ -205,6 +205,7 @@ export type BriefPresentation = {
   date: string | null;
   timezone: string | null;
   projects: Project[];
+  activeTaskProjectIds: string[];
   summary: DisplaySection<{ narrative: string | null }>;
   metrics: MetricView[];
   timeline: DisplaySection<BriefItem[]>;
@@ -532,6 +533,20 @@ export function parseDailyBrief(value: unknown): DailyBriefResponse {
   const projects = stringArray(row.projects, parseProject, "response.projects");
   const projectIds = new Set(projects.map((project) => project.id));
   if (projectIds.size !== projects.length) throw new Error("response.projects contains duplicate IDs");
+  const activeTaskProjectIds = stringArray(
+    row.active_task_project_ids,
+    text,
+    "response.active_task_project_ids",
+  );
+  const activeTaskProjectIdSet = new Set(activeTaskProjectIds);
+  if (activeTaskProjectIdSet.size !== activeTaskProjectIds.length) {
+    throw new Error("response.active_task_project_ids contains duplicate IDs");
+  }
+  for (const projectId of activeTaskProjectIds) {
+    if (!projectIds.has(projectId)) {
+      throw new Error(`response.active_task_project_ids references an unknown project`);
+    }
+  }
 
   const summary = parseSection(row.summary, (data, path) => {
     const item = object(data, path);
@@ -591,6 +606,7 @@ export function parseDailyBrief(value: unknown): DailyBriefResponse {
     assembled_at: instant(row.assembled_at, "response.assembled_at"),
     sources: stringArray(row.sources, parseSourceState, "response.sources"),
     projects,
+    active_task_project_ids: activeTaskProjectIds,
     summary,
     metrics: {
       meetings: parseMetric(metricsRow.meetings, "response.metrics.meetings"),
@@ -659,12 +675,6 @@ function taskPresentation(task: TaskItem, timezone: string | null): DisplayTask 
   if (task.opportunity_for) {
     badges.push({ kind: "opportunity", label: `${copy.badgePrefix.opportunity}: ${formattedDate(task.opportunity_for)}` });
   }
-  if (task.priority) {
-    badges.push({
-      kind: "priority",
-      label: `${copy.badgePrefix.priority}: ${copy.taskPriority[task.priority]}`,
-    });
-  }
   if (task.blocked) badges.push({ kind: "blocked", label: copy.badgePrefix.blocked });
   return {
     id: task.id,
@@ -725,6 +735,7 @@ export function toBriefPresentation(brief: DailyBriefResponse): BriefPresentatio
     date: brief.date,
     timezone: brief.timezone,
     projects: brief.projects,
+    activeTaskProjectIds: brief.active_task_project_ids,
     summary: {
       data: { narrative: brief.summary.data.narrative },
       availability: brief.summary.availability,
@@ -792,6 +803,7 @@ export function emptyBriefPresentation(): BriefPresentation {
     date: null,
     timezone: null,
     projects: [],
+    activeTaskProjectIds: [],
     summary: unavailable({ narrative: null }),
     metrics: [
       { id: "meetings", value: null, availability: null, stale: false },

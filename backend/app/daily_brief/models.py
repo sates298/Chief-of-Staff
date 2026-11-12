@@ -134,6 +134,7 @@ class DailyBrief(StrictModel):
     assembled_at: AwareDatetime
     sources: list[SourceState]
     projects: list[Project]
+    active_task_project_ids: list[str]
     summary: Section[SummaryData]
     metrics: Metrics
     timeline: Section[list[TimelineItem]]

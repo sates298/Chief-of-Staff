@@ -594,6 +594,64 @@ footer {
 .project {
   font-weight: 600;
 }
+.project.task-project-chip {
+  display: inline-block;
+  max-width: 100%;
+  padding: 4px 7px;
+  border-radius: 5px;
+  color: hsl(var(--task-project-hue) 75% 28%);
+  background: hsl(var(--task-project-hue) 75% 93%);
+  font-weight: 650;
+  line-height: 1.4;
+}
+:root[data-theme="dark"] .project.task-project-chip {
+  color: hsl(var(--task-project-hue) 80% 80%);
+  background: hsl(var(--task-project-hue) 42% 22%);
+  filter: none;
+}
+.task-heading {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.priority-indicator {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 1lh;
+  height: 1lh;
+  border-radius: 50%;
+  background: var(--priority-color);
+}
+.priority-low { --priority-color: #28775c; }
+.priority-normal { --priority-color: #ad7319; }
+.priority-high { --priority-color: #c2444d; }
+:root[data-theme="dark"] .priority-low { --priority-color: #62c99a; }
+:root[data-theme="dark"] .priority-normal { --priority-color: #e5bd66; }
+:root[data-theme="dark"] .priority-high { --priority-color: #f18a94; }
+.priority-tooltip {
+  display: none;
+  position: absolute;
+  z-index: 4;
+  top: calc(100% + 6px);
+  left: 0;
+  width: max-content;
+  max-width: min(260px, calc(100vw - 50px));
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--text);
+  background: var(--surface);
+  box-shadow: 0 2px 8px #0002;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  pointer-events: none;
+}
+.priority-indicator:hover .priority-tooltip,
+.priority-indicator:focus .priority-tooltip {
+  display: block;
+}
 .task-detail {
   display: flex;
   align-items: center;
@@ -1067,17 +1125,9 @@ footer {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
-.badge.priority {
-  color: #76591c;
-  background: #fbf4df;
-}
 .badge.blocked {
   color: #9a4939;
   background: #fbefeb;
-}
-:root[data-theme="dark"] .badge.priority {
-  color: #e5c77d;
-  background: #403824;
 }
 :root[data-theme="dark"] .badge.blocked {
   color: #f0b29f;

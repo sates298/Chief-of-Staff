@@ -206,3 +206,22 @@ Verification before commit:
 - The existing running app returned healthy API output and ready task data: task metric 2, no pending-rule records. These checks did not redeploy the pending code; the disposable smoke and Linux suite above exercised the exact checkout being committed. The inspected ten-minute backend log window contained no entries.
 
 No real task, saved integration setting, credential or Keychain item was modified. Actual host-side Obsidian URI launch remains unverified; query construction and consumer-side percent decoding were exercised instead.
+
+## Project-first task metadata — 2026-11-10
+
+Task-row project names now use distinct tinted highlights. Priority badges are replaced by line-height dots with Polish hover/focus labels. The metadata-only API supplies active project IDs from the full selected cached task snapshot; hidden Backlog and later deadlines reserve colors, while Done/Canceled-only and empty projects release them. Unknown states conservatively reserve colors without becoming actionable.
+
+| Exercised check | Observed result |
+| --- | --- |
+| Backend gates | 121 tests passed in the non-root Linux runtime with a read-only checkout mount; native macOS ran 121 with one platform-dependent skip. The first coordinator command used the wrong package root and failed imports; the corrected documented backend-directory command passed. |
+| Frontend gates | Typecheck, production build and both Node color-allocation regressions passed. Regressions cover retaining active slots, reusing a released slot, and unique overflow hues across 128 allocations. |
+| Deployment | Configured Compose validated. Updated backend/frontend production images built and both services became healthy on the existing local stack; volumes and source configuration were preserved. |
+| Live HTTP | Direct API health and proxied health/brief returned 200. The real brief returned six unique known active project IDs despite only three projects having displayed tasks: three hidden projects retained reservations. |
+| Actual UI | Chromium screenshots were inspected at 1440px desktop and 390px narrow widths in light/dark themes. Narrow viewport and document widths were both 390. Project labels wrapped without overflow. The priority dot measured 18.84375px against an 18.85px title line height. Real hover and Shift+Tab focus both displayed the priority name. |
+| Browser lifecycle | A browser-only response fixture proved that releasing one hidden project reuses its slot for a new project without recoloring the other active projects. Low/high dots rendered; unset priority had no dot. A successful all-inactive response cleared all reservations. Real fetch and the original assignments were restored afterward; no fixture tasks were persisted. |
+| Retention and isolation | Project filtering, theme switching and reload retained assignments. A deliberately nondefault saved slot survived a cold normal-mode load, proving initial loading does not prune saved colors. Sample mode stored three separate project assignments while preserving all six live assignments. |
+| Logs and browser errors | Inspected startup/request logs showed normal service startup and successful product reads. Some requests were canceled (nginx 499) while verification tabs reloaded/closed. Final embedded-browser console and narrow Chromium error output were empty. |
+
+Supervised smaller-model workers implemented the read model, regression, parser and allocator changes. The frontend worker stalled in an edit preview; its exact coordinator-created terminal was closed with `ptyKilled: true` before the coordinator completed UI integration. No independent review pass is claimed.
+
+Browser tooling encountered detached-session errors during later Chromium emulation/lifecycle attempts. Fresh fixed-width tabs supplied the visual checks; the embedded browser supplied the completed lifecycle checks. No real task, source file, integration setting, credential or Keychain item was modified. The running application remains at <http://127.0.0.1:18081/>.

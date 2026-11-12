@@ -57,7 +57,6 @@ export const copy = {
     deadline: "Termin",
     planned: "Plan",
     opportunity: "Okazja",
-    priority: "Priorytet",
     blocked: "Zablokowane",
   },
   taskPriority: {

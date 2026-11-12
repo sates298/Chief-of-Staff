@@ -28,6 +28,7 @@ const task = (
 export const sample: BriefPresentation = {
   date: "2026-11-07",
   timezone: "Europe/Warsaw",
+  activeTaskProjectIds: ["project-atlas", "project-boreal", "project-personal"],
   projects,
   summary: {
     data: {
@@ -86,7 +87,7 @@ export const sample: BriefPresentation = {
           "Uzgodnić dostępność środowiska",
           "Backlog",
           null,
-          [badge("blocked", "Zablokowane"), badge("priority", "Priorytet: Wysoki")],
+          [badge("blocked", "Zablokowane")],
           true,
           "high",
         ),

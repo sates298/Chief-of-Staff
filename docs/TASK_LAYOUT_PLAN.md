@@ -26,3 +26,11 @@ The task panel contains `Na dziś`, a collapsed `Jeśli będzie okazja` group, a
 ## TaskNotes connected MVP — approved requirements, 2026-11-09
 
 The existing layout is retained. The [task implementation plan](plans/TASK_PLAN.md) now defines real-data grouping/count policy and read-only clickable details: In progress qualifies for Today without creating a planned date; rows keep compact metadata, details load the task's own body and source navigation. Add blocked/priority and “Bez projektu” presentation, independent source freshness and automatic visible refresh. No new task-management destination, mutation controls, linked-note body imports or blocker/dependent lists are approved. These extensions are planned, not implemented by this documentation change.
+
+## Project-first task metadata — 2026-11-10
+
+The user approved replacing task priority badges with colored circular indicators approximately one text line high. Show the Polish priority name on hover and keyboard focus, with an accessible name; unset priority has no indicator. Keep priority values and ordering unchanged.
+
+Task-row project names use prominent tinted highlights instead of plain colored text. Assign distinct colors by stable project ID across the full selected cached task snapshot, not the visible Daily Brief rows or current project filter. Undated Backlog, later deadlines, blocked tasks and unknown statuses reserve a color; only Done/Canceled-only projects and projects without tasks release it. This reserves color for unknown states without classifying them as actionable.
+
+Expose sorted unique `active_task_project_ids` in the metadata-only Daily Brief response. Derive it before task grouping without additional provider reads or persistence changes. Retain browser-local assignments across refresh, filtering, theme changes and reload; keep sample assignments separate. Released colors are reusable without recoloring projects that remain active. Use distinct initial palette colors and collision-free overflow rather than a modulo hash. Preserve readable project labels in both themes and narrow layouts; unrelated project-name presentations retain their existing style.

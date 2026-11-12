@@ -34,6 +34,7 @@ Proposed DailyBrief response fields:
 | assembled_at | Captured response assembly time; never called sync or generation time |
 | sources | Shared scoped SourceState records for participating domains |
 | projects | Referenced canonical Project identities/display metadata |
+| active_task_project_ids | Sorted unique project IDs with any selected cached task not Done/Canceled, before Daily Brief date/status grouping. Includes hidden Backlog, later deadlines and conservatively unknown statuses; empty without matching tasks. Drives browser-local reusable task-project colors, not actionable counts |
 | summary | Section with nullable narrative and generated_at; initially disabled with reason ai_deferred and no generated timestamp |
 | metrics | Named meetings, tasks, important_messages and alerts fields using the shared Metric contract |
 | timeline | Section of stable event/occurrence projections and referenced calendar metadata |

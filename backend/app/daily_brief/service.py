@@ -313,6 +313,14 @@ def compose_daily_brief(config: AppConfig, store: SQLiteStore) -> DailyBrief:
     timezone = config.timezone
     local_day = captured_at.astimezone(ZoneInfo(timezone)).date() if timezone else None
 
+    active_task_project_ids = sorted(
+        {
+            task.project_id
+            for task in snapshot.tasks.items
+            if task.project_id is not None
+            and task.status not in (TaskStatus.DONE, TaskStatus.CANCELED)
+        }
+    )
     today_tasks, optional_tasks, future_tasks, pending_rule_tasks = _task_groups(
         snapshot.tasks.items, local_day, timezone
     )
@@ -404,6 +412,7 @@ def compose_daily_brief(config: AppConfig, store: SQLiteStore) -> DailyBrief:
         date=local_day,
         timezone=timezone,
         assembled_at=captured_at,
+        active_task_project_ids=active_task_project_ids,
         sources=source_states,
         projects=list(snapshot.projects),
         summary=Section(
