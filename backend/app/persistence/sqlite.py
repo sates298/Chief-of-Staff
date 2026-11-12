@@ -1,15 +1,25 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import stat
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Sequence
 from uuid import NAMESPACE_URL, uuid5
 
 from pydantic import ValidationError
+from app.domain.calendar_decisions import (
+    CalendarRelevanceDecision,
+    CalendarRelationshipDecision,
+    CalendarRuleSettings,
+    CalendarSourceSelection,
+    DecisionScope,
+    RelevanceChoice,
+)
 from app.domain.accounts import GoogleAuthorization, SourceAccount
 
 from app.domain.calendars import (
@@ -251,9 +261,107 @@ _MIGRATIONS: tuple[tuple[str, ...], ...] = (
         "ALTER TABLE source_accounts_expanded RENAME TO source_accounts",
         "ALTER TABLE google_authorizations_expanded RENAME TO google_authorizations",
     ),
+    (
+        "ALTER TABLE calendar_events ADD COLUMN description TEXT",
+        "ALTER TABLE calendar_events ADD COLUMN location TEXT",
+        "ALTER TABLE calendar_events ADD COLUMN join_url TEXT",
+        "ALTER TABLE calendar_events ADD COLUMN participation TEXT",
+        "ALTER TABLE calendar_events ADD COLUMN series_id TEXT",
+        "ALTER TABLE calendar_events ADD COLUMN original_start_kind TEXT",
+        "ALTER TABLE calendar_events ADD COLUMN original_start_value TEXT",
+        "ALTER TABLE calendar_events ADD COLUMN equivalence_key TEXT",
+        """CREATE TABLE calendar_discovery (
+            account_id TEXT NOT NULL REFERENCES source_accounts(id) ON DELETE CASCADE,
+            calendar_external_id TEXT NOT NULL,
+            calendar_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            timezone TEXT,
+            access_role TEXT,
+            discovered_at TEXT NOT NULL,
+            PRIMARY KEY (account_id, calendar_external_id),
+            UNIQUE (calendar_id)
+        )""",
+        """CREATE TABLE calendar_selections (
+            account_id TEXT NOT NULL,
+            calendar_external_id TEXT NOT NULL,
+            selected INTEGER NOT NULL CHECK (selected IN (0, 1)),
+            participating INTEGER NOT NULL CHECK (participating IN (0, 1)),
+            PRIMARY KEY (account_id, calendar_external_id),
+            FOREIGN KEY (account_id, calendar_external_id)
+                REFERENCES calendar_discovery(account_id, calendar_external_id)
+                ON DELETE CASCADE
+        )""",
+        """CREATE TABLE calendar_sync_generation (
+            account_id TEXT NOT NULL,
+            calendar_id TEXT NOT NULL,
+            generation INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (account_id, calendar_id)
+        )""",
+        """CREATE TABLE calendar_tombstones (
+            event_id TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL,
+            calendar_id TEXT NOT NULL,
+            source_external_id TEXT NOT NULL,
+            series_id TEXT,
+            original_start_kind TEXT,
+            original_start_value TEXT,
+            observed_at TEXT NOT NULL
+        )""",
+        """CREATE TABLE calendar_event_observations (
+            event_id TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL,
+            calendar_id TEXT NOT NULL,
+            span_kind TEXT NOT NULL CHECK (span_kind IN ('timed', 'all_day')),
+            start_at TEXT,
+            end_at TEXT,
+            start_date TEXT,
+            end_date_exclusive TEXT,
+            status TEXT NOT NULL,
+            observed_at TEXT NOT NULL
+        )""",
+        """CREATE TABLE calendar_preferences (
+            identity TEXT NOT NULL,
+            scope TEXT NOT NULL CHECK (scope IN ('occurrence', 'series')),
+            relevance TEXT NOT NULL CHECK (relevance IN ('relevant', 'irrelevant')),
+            PRIMARY KEY (identity, scope)
+        )""",
+        """CREATE TABLE calendar_relationship_decisions (
+            left_identity TEXT NOT NULL,
+            right_identity TEXT NOT NULL,
+            scope TEXT NOT NULL CHECK (scope IN ('occurrence', 'series')),
+            kind TEXT NOT NULL CHECK (kind IN ('equivalent', 'reserves', 'separate')),
+            accepted INTEGER NOT NULL CHECK (accepted IN (0, 1)),
+            PRIMARY KEY (left_identity, right_identity, scope, kind)
+        )""",
+        """CREATE TABLE calendar_rule_settings (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            busy_rule_enabled INTEGER NOT NULL CHECK (busy_rule_enabled IN (0, 1)),
+            busy_markers_json TEXT NOT NULL,
+            calendar_scope_json TEXT NOT NULL
+        )""",
+        """CREATE TABLE calendar_decision_sources (
+            identity TEXT NOT NULL,
+            account_id TEXT NOT NULL,
+            calendar_id TEXT NOT NULL,
+            PRIMARY KEY (identity, account_id, calendar_id)
+        )""",
+        """CREATE TABLE calendar_relationship_observations (
+            block_event_id TEXT NOT NULL,
+            event_event_id TEXT NOT NULL,
+            block_account_id TEXT NOT NULL,
+            block_calendar_id TEXT NOT NULL,
+            event_account_id TEXT NOT NULL,
+            event_calendar_id TEXT NOT NULL,
+            observed_at TEXT NOT NULL,
+            PRIMARY KEY (block_event_id, event_event_id)
+        )""",
+        "CREATE INDEX calendar_relationship_observation_time ON calendar_relationship_observations(observed_at)",
+    ),
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)
+
+
 
 
 @dataclass(frozen=True)
@@ -263,7 +371,12 @@ class SQLiteSnapshot:
     events: DomainSnapshot[CalendarEvent]
     emails: DomainSnapshot[EmailMessage]
     projects: tuple[Project, ...]
-
+    calendar_rules: CalendarRuleSettings = field(default_factory=CalendarRuleSettings)
+    calendar_selections: tuple[CalendarSourceSelection, ...] = ()
+    calendar_preferences: tuple[CalendarRelevanceDecision, ...] = ()
+    calendar_relationships: tuple[CalendarRelationshipDecision, ...] = ()
+    calendar_tombstones: frozenset[str] = frozenset()
+    calendar_relationship_observations: tuple[tuple[str, str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -595,6 +708,7 @@ def _read_events(connection: sqlite3.Connection) -> list[CalendarEvent]:
             )
         else:
             raise ValueError("stored event span kind is invalid")
+        original_start = _temporal_value(row["original_start_kind"], row["original_start_value"])
         events.append(
             CalendarEvent(
                 id=row["id"],
@@ -605,11 +719,18 @@ def _read_events(connection: sqlite3.Connection) -> list[CalendarEvent]:
                 status=row["status"],
                 busy=None if row["busy"] is None else bool(row["busy"]),
                 source_updated_at=_parse_datetime(row["source_updated_at"]),
+                description=row["description"],
+                location=row["location"],
+                join_url=row["join_url"],
+                participation=row["participation"],
+                series_id=row["series_id"],
+                original_start=original_start,
+                equivalence_key=row["equivalence_key"],
             )
         )
+
+
     return events
-
-
 def _read_emails(connection: sqlite3.Connection) -> list[EmailMessage]:
     rows = connection.execute("SELECT * FROM email_messages ORDER BY id").fetchall()
     messages: list[EmailMessage] = []
@@ -654,11 +775,23 @@ class SQLiteStore:
 
     def _connect(self, create: bool = True) -> sqlite3.Connection:
         if create:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if self.path.parent.is_symlink() or self.path.is_symlink():
+                raise OSError("SQLite storage path must not contain a symlink at its boundary")
+            directory_metadata = self.path.parent.stat()
+            if directory_metadata.st_uid != os.getuid():
+                raise PermissionError("SQLite storage directory must be owned by the application user")
+            os.chmod(self.path.parent, 0o700)
+            if self.path.exists():
+                file_metadata = self.path.stat()
+                if not stat.S_ISREG(file_metadata.st_mode) or file_metadata.st_uid != os.getuid():
+                    raise PermissionError("SQLite database must be a regular file owned by the application user")
+                os.chmod(self.path, 0o600)
             connection = sqlite3.connect(self.path, timeout=5, isolation_level=None)
+            os.chmod(self.path, 0o600)
         else:
-            if not self.path.is_file():
-                raise sqlite3.OperationalError("database file is missing")
+            if not self.path.is_file() or self.path.is_symlink():
+                raise sqlite3.OperationalError("database file is missing or unsafe")
             connection = sqlite3.connect(
                 self.path.resolve().as_uri() + "?mode=rw",
                 uri=True,
@@ -896,6 +1029,11 @@ class SQLiteStore:
                 database.execute(
                     """UPDATE google_authorizations SET status = 'disconnecting',
                        last_error_code = NULL WHERE account_id = ?""",
+                    (account_id,),
+                )
+                database.execute(
+                    """UPDATE calendar_sync_generation SET generation = generation + 1
+                       WHERE account_id = ?""",
                     (account_id,),
                 )
                 database.execute("COMMIT")
@@ -1137,13 +1275,16 @@ class SQLiteStore:
                     ).fetchone()
                     if calendar_row is None or calendar_row["account_id"] != event.source.account_id:
                         raise ValueError("calendar event and calendar must share an account")
+                    original_kind, original_value = _temporal_columns(event.original_start)
                     connection.execute(
                         """INSERT INTO calendar_events (
                             id, account_id, resource_kind, namespace, external_id,
                             source_url, calendar_id, title, span_kind, start_at,
                             end_at, source_timezone, start_date, end_date_exclusive,
-                            status, busy, source_updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            status, busy, source_updated_at, description, location,
+                            join_url, participation, series_id, original_start_kind,
+                            original_start_value, equivalence_key
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(account_id, resource_kind, namespace, external_id)
                         DO UPDATE SET id=excluded.id, source_url=excluded.source_url,
                             calendar_id=excluded.calendar_id, title=excluded.title,
@@ -1152,7 +1293,13 @@ class SQLiteStore:
                             start_date=excluded.start_date,
                             end_date_exclusive=excluded.end_date_exclusive,
                             status=excluded.status, busy=excluded.busy,
-                            source_updated_at=excluded.source_updated_at""",
+                            source_updated_at=excluded.source_updated_at,
+                            description=excluded.description, location=excluded.location,
+                            join_url=excluded.join_url, participation=excluded.participation,
+                            series_id=excluded.series_id,
+                            original_start_kind=excluded.original_start_kind,
+                            original_start_value=excluded.original_start_value,
+                            equivalence_key=excluded.equivalence_key""",
                         (
                             event.id,
                             *_source_values(event.source),
@@ -1167,6 +1314,14 @@ class SQLiteStore:
                             event.status.value,
                             None if event.busy is None else int(event.busy),
                             _timestamp(event.source_updated_at),
+                            event.description,
+                            event.location,
+                            event.join_url,
+                            event.participation.value if event.participation else None,
+                            event.series_id,
+                            original_kind,
+                            original_value,
+                            event.equivalence_key,
                         ),
                     )
                 _upsert_states(connection, states)
@@ -1252,17 +1407,23 @@ class SQLiteStore:
             ):
                 raise ValueError("stored calendar event and calendar must share an account")
             emails = _read_emails(connection)
-            all_states = [
-                _state(row)
-                for row in connection.execute(
-                    "SELECT * FROM source_states ORDER BY capability, account_id, scope, connection_id"
-                ).fetchall()
-            ]
-            task_states = [
-                _task_state_freshness(state, snapshot_at)
-                for state in all_states
-                if state.capability == "tasks"
-            ]
+            captured = snapshot_at.astimezone(UTC)
+            all_states = []
+            for row in connection.execute(
+                "SELECT * FROM source_states ORDER BY capability, account_id, scope, connection_id"
+            ).fetchall():
+                state = _state(row)
+                if state.capability == "tasks":
+                    state = _task_state_freshness(state, snapshot_at)
+                dynamically_stale = (
+                    state.capability == "calendars"
+                    and state.last_success_at is not None
+                    and captured - state.last_success_at.astimezone(UTC) > timedelta(seconds=300)
+                )
+                if dynamically_stale:
+                    state = state.model_copy(update={"stale": True})
+                all_states.append(state)
+            task_states = [state for state in all_states if state.capability == "tasks"]
             calendar_states = [
                 state for state in all_states if state.capability == "calendars"
             ]
@@ -1301,6 +1462,64 @@ class SQLiteStore:
                     referenced_projects,
                 ).fetchall()
                 projects = [Project(**dict(row)) for row in project_rows]
+            settings_row = connection.execute(
+                "SELECT * FROM calendar_rule_settings WHERE id = 1"
+            ).fetchone()
+            calendar_rules = CalendarRuleSettings(
+                busy_rule_enabled=bool(settings_row["busy_rule_enabled"]),
+                busy_markers=tuple(json.loads(settings_row["busy_markers_json"])),
+                calendar_scope=tuple(json.loads(settings_row["calendar_scope_json"])),
+            ) if settings_row else CalendarRuleSettings()
+            calendar_selections = tuple(
+                CalendarSourceSelection(
+                    account_id=row["account_id"],
+                    calendar_external_id=row["calendar_external_id"],
+                    selected=bool(row["selected"]),
+                    participating=bool(row["participating"]),
+                )
+                for row in connection.execute(
+                    "SELECT * FROM calendar_selections ORDER BY account_id, calendar_external_id"
+                ).fetchall()
+            )
+            calendar_preferences = tuple(
+                CalendarRelevanceDecision(
+                    event_id=row["identity"],
+                    scope=row["scope"],
+                    choice=row["relevance"],
+                )
+                for row in connection.execute(
+                    "SELECT * FROM calendar_preferences ORDER BY identity, scope"
+                ).fetchall()
+            )
+            calendar_relationships = tuple(
+                CalendarRelationshipDecision(
+                    left_id=row["left_identity"],
+                    right_id=row["right_identity"],
+                    scope=row["scope"],
+                    kind=row["kind"],
+                    accepted=bool(row["accepted"]),
+                )
+                for row in connection.execute(
+                    """SELECT * FROM calendar_relationship_decisions
+                       ORDER BY left_identity, right_identity, scope, kind"""
+                ).fetchall()
+            )
+            calendar_tombstones = frozenset(
+                row["event_id"]
+                for row in connection.execute(
+                    "SELECT event_id FROM calendar_tombstones WHERE observed_at >= ?",
+                    ((captured - timedelta(days=90)).isoformat(),),
+                ).fetchall()
+            )
+            calendar_relationship_observations = tuple(
+                (row["block_event_id"], row["event_event_id"], row["observed_at"])
+                for row in connection.execute(
+                    """SELECT block_event_id, event_event_id, observed_at
+                       FROM calendar_relationship_observations WHERE observed_at >= ?
+                       ORDER BY observed_at DESC""",
+                    ((captured - timedelta(days=90)).isoformat(),),
+                ).fetchall()
+            )
             connection.execute("COMMIT")
         except (ValidationError, ValueError, TypeError, KeyError):
             if connection.in_transaction:
@@ -1339,6 +1558,12 @@ class SQLiteStore:
                 snapshot_at=snapshot_at,
             ),
             projects=tuple(projects),
+            calendar_rules=calendar_rules,
+            calendar_selections=calendar_selections,
+            calendar_preferences=calendar_preferences,
+            calendar_relationships=calendar_relationships,
+            calendar_tombstones=calendar_tombstones,
+            calendar_relationship_observations=calendar_relationship_observations,
         )
 
 

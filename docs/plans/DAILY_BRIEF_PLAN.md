@@ -1,6 +1,6 @@
 # Daily Brief functionality implementation plan
 
-Updated: 2026-11-09. Status: BRIEF-01/02 and the configuration/SQLite/snapshot foundation are implemented. The TaskNotes reader, details, automatic refresh and private backup/restore are delivered; the selected Brain inbox is connected and exercised through SQLite, HTTP and actual UI. Real changed-file timing, iCloud failure modes and additional source formats remain unverified. Calendar/Gmail acquisition and full BRIEF-03/04/05 remain incomplete. Evidence: [verification](../VERIFICATION.md). Functionality prefix: BRIEF.
+Updated: 2026-11-12. BRIEF-01/02 and shared configuration/SQLite snapshots are implemented. TaskNotes acquisition/details/refresh/backup have selected Brain inbox API/UI evidence; real change timing, iCloud failures and additional formats remain open. Calendar agenda/API/settings and read-only acquisition are implemented with default-off content gates; no live Calendar content was accessed. Gmail and full cross-domain BRIEF-04/05 remain incomplete. See [verification](../VERIFICATION.md). Functionality prefix: BRIEF.
 
 ## When to read this doc
 
@@ -18,7 +18,7 @@ Initial operational delivery has no generated AI narrative or CoS suggestions. E
 
 ## 2. Current state and confirmed decisions
 
-`backend/app/main.py` retains independent process health and exposes `GET /api/daily-brief` over consistent SQLite snapshots. Normal mode refreshes the metadata-only API; samples remain frontend-only. The selected Brain TaskNotes source has verified settings/mounts, lifecycle-managed read-only acquisition, persisted own bodies, narrow archived-dependency metadata lookup, detail/status APIs and actual UI proof. Google OAuth remains authorization metadata, not selected Calendar content. Calendar/Gmail adapters and acquisition remain unimplemented.
+`backend/app/main.py` retains independent health and `GET /api/daily-brief` over consistent typed snapshots. Normal mode refreshes metadata-only API data; samples remain frontend-only. TaskNotes supplies lifecycle-managed read-only acquisition, persisted own bodies, reference-only archive metadata, detail/status APIs and selected-source UI evidence. Calendar adds a gated Google adapter, explicit selection, lifecycle synchronization, local rules/decisions and cached agenda/detail/settings APIs and UI. OAuth alone is not source selection. Gmail and generated briefings remain unimplemented; Calendar content gates default off.
 
 Keep the existing FastAPI/Uvicorn runtime, pinned requirements convention, Vite/nginx same-origin /api proxy and loopback Compose publication. Existing technical preferences are not reasons to replace working infrastructure. The historical scaffold and task-layout plans remain records of already implemented UI scope.
 
@@ -36,40 +36,35 @@ Proposed DailyBrief response fields:
 | projects | Referenced canonical Project identities/display metadata |
 | active_task_project_ids | Sorted unique project IDs with any selected cached task not Done/Canceled, before Daily Brief date/status grouping. Includes hidden Backlog, later deadlines and conservatively unknown statuses; empty without matching tasks. Drives browser-local reusable task-project colors, not actionable counts |
 | summary | Section with nullable narrative and generated_at; initially disabled with reason ai_deferred and no generated timestamp |
-| metrics | Named meetings, tasks, important_messages and alerts fields using the shared Metric contract |
-| timeline | Section of stable event/occurrence projections and referenced calendar metadata |
-| tasks | Three product groups today/optional/future with stable IDs and independent status/deadline/plan/blocked/priority facts. Approved TaskNotes grouping/counts are in TASK_PLAN; unknown mappings remain in pending_rules, not a fourth product group. Full descriptions belong only in task details |
+| metrics | Named `events`, `context_events`, `optional_events`, tasks, important_messages and alerts using the shared Metric contract; no `meetings` alias |
+| timeline | Section of chronological `AgendaData`: main commitments, context, optional/declined, excluded recovery, conflicts, counts/uncertainty and coverage/freshness |
+| tasks | Three product groups today/optional/future with stable IDs and independent status/deadline/plan/blocked/priority facts. Approved grouping/counts are in TASK_PLAN; unknown mappings remain in pending_rules. Full descriptions belong only in task details |
 | attention | Section of factual findings with stable IDs and references to affected canonical items |
 | messages | Section of selected message projections and explicit assessment categories |
 | changes | Section with baseline_id?, baseline_at? and factual change entries; unavailable without an approved baseline |
 
 All product sections use one Section<T> convention: data, availability, stale and optional reason_code. Availability uses exactly the shared values; source details remain in sources and sections reference the relevant scope identities. Empty collections are not enough to describe source availability. Source state is not inferred from the content count.
 
-For the scaffold: source/project lists and item lists are empty; data sections are not_configured; all metrics have value=null and availability=not_configured; summary is disabled with reason ai_deferred; changes is not_configured with reason morning_baseline_unavailable and null baseline fields. Never emit fixture content, a fake connected account, generated_at, last_success_at or a successful baseline. The user confirmed Europe/Warsaw on 2026-11-07; normal configuration now defaults to that zone and its actual local date even without sources. Explicitly unconfigured programmatic mode may still return null date/timezone; it cannot claim a local-day calendar timeline.
+For a source-free configuration: sources/projects/items are empty, sections are not_configured, metrics have value=null and availability=not_configured, summary is disabled with reason ai_deferred, and changes is not_configured with reason morning_baseline_unavailable. Never emit fixture content, a fake connected account, generated_at, last_success_at or a successful baseline. When a user configures real Calendar sources, the same read contracts report truthful freshness and coverage; sample records never populate normal mode. Explicitly unconfigured programmatic mode may still return null date/timezone and cannot claim a local-day calendar timeline.
 
-Named numeric metrics are not formatted Polish strings or positional arrays. A valid complete empty scope can yield zero. Partial observations are labeled as partial and must not imply an exact total. Unknown email relevance or unfinished task mapping yields unavailable/pending metric semantics, not an invented zero. The scaffold reason-code enum is defined; source-specific grouping, relevance and attention policies remain unresolved.
+Named numeric metrics are not formatted Polish strings or positional arrays. `metrics.events` counts distinct main accepted/provisional commitments only; contextual and optional counts are separate, linked blocks add none. Partial observations are labeled partial and count certainty is independent of freshness. Unknown source participation/availability is not silently classified as accepted/free. The Polish headline is `Wydarzenia`; old `metrics.meetings` is removed rather than aliased.
 
 The UI uses project IDs and stable item IDs; names and titles are never React/data identity. Canonical deadlines/plans remain independent facts, allowing multiple badges instead of an exclusive kind. Polish display fallbacks do not alter canonical records.
 
 ## 4. Boundaries and file ownership
 
-The integrator owns runtime composition, configuration, common/project contracts, persistence/read lifecycle, Daily Brief models/service, API composition, frontend integration, deployment and shared documentation. TaskNotes models, adapter, reconciliation, synchronizer, APIs and behavioral tests are integrated and the selected live source is exercised. Additional source formats and Calendar/email acquisition remain gated. Coordinate shared writes and migrations explicitly.
+The integrator owns runtime composition, configuration, common/project contracts, migration ordering, persistence/read lifecycle, Daily Brief models/service, API composition, frontend integration, deployment and shared docs. TaskNotes adapter/reconciliation/details and Calendar adapter/acquisition/decisions are implemented in their domain modules. Coordinate shared writes and migrations explicitly; live source access remains gated by each domain's requirements.
 
-The shared response models and empty-state API are implemented without fake domain providers. Domain model work follows the shared type agreement; no circular dependency from a domain back into the Daily Brief API.
-
-The service composes SQLite snapshots and deterministic rules with a captured clock. It does not perform OAuth, provider I/O or LLM calls during GET requests. Keep rules as ordinary typed functions/modules; do not add a plugin registry, generic repository hierarchy or event bus. Only extract additional modules when implemented behavior needs them.
+Daily Brief composes consistent SQLite snapshots and deterministic rules with a captured clock. It performs no provider I/O or LLM calls from GET requests. Calendar settings/detail mutations write only local CoS metadata under shared local browser session/Host/Origin/CSRF protections. Do not add a generic registry/repository/event bus.
 
 ## 5. Configuration and acquisition
 
-The remaining shared configuration and acquisition design is intended to cover:
-
-- Full target scope: typed application timezone and per-connection adapter/source selection, project mappings and approved refresh/freshness bounds. Application timezone, SQLite and explicit TaskNotes configuration/source selection are implemented; no installed TaskNotes defaults are assumed. Calendar/email provider settings must be validated by their real adapters, not a universal arbitrary key/value configuration language.
-- Stable SourceAccount identity separate from reconnectable credentials. A Google account used for Gmail and calendars remains one source identity with separately scoped capability health and authorization.
-- SQLite migrations, source-key uniqueness, typed domain tables, source-state persistence and one consistent read transaction per brief are implemented. TaskNotes project mappings and per-scope checkpoints are implemented; project mappings/checkpoints for other providers remain future. Short write transactions reconcile one declared source scope and checkpoint. Network requests never run inside a database write transaction.
-- The TaskNotes adapter uses bounded read-only acquisition and a lifecycle-managed refresh service; incomplete reads preserve cache and do not advance a successful checkpoint. Other provider schedulers require their real adapters. The base stack remains source-free and needs no scheduler or facade pretending to have source data.
-- Scheduler and provider failure logs must carry safe identifiers/error classes, never credentials, titles, message bodies or vault data. Provider rate limits/authorization failures follow verified bounded policies, not generic infinite retry.
-
-No AI runtime, model dependency, vector store, Redis or Celery is required for initial delivery. No separate public domain CRUD APIs or user-editable configuration UI are required merely to demonstrate extensibility.
+- Typed application timezone, SQLite, TaskNotes source selection/mappings and Calendar per-account/calendar selection are implemented. Google identity is separate from credentials and capability-specific health.
+- SQLite migrations preserve source uniqueness and consistent snapshots. Short write transactions reconcile one complete scope and checkpoint; no provider I/O occurs inside them. Incomplete reads preserve cache and successful coverage.
+- TaskNotes uses bounded read-only acquisition and a lifecycle-managed refresh service. Calendar uses bounded complete rolling-window reads every 120 seconds, 300-second freshness, independent per-calendar reconciliation and cached GETs.
+- Calendar gates `COS_CALENDAR_DATA_ENABLED` and `COS_CALENDAR_BACKUP_READY` default false. Operators must verify actual private storage/backup; readiness is an attestation. Restore validates private schema/integrity, expires Calendar content and marks enabled coverage pending/stale.
+- Calendar disable hides cached data; explicit clear invalidates pending commits and removes content/decisions. Busy rules use selected participating calendars, literal `busy`, and full containment; equivalence and directed reservation stay separate, with multiple-block relationships and explicit uncertainty.
+- Logs contain safe IDs/error classes, never credentials, titles, bodies or vault data. Gmail remains future work. No AI runtime, vector store, Redis, Celery, arbitrary rule builder or full calendar grid is introduced.
 
 ## 6. Daily Brief interface
 
@@ -90,8 +85,8 @@ Domain responsibilities and metric definitions:
 
 | Section/metric | Producer and rule boundary |
 | --- | --- |
-| Timeline / meetings | CAL-04 supplies local-day occurrences; CAL-G02 decides event inclusion and source-copy policy |
-| Tasks / tasks | TASK-04 implements the approved groups/counts; current Brain mappings and live API/UI are verified, while real change/failure timing and additional formats remain open |
+| Timeline / `events` | Calendar supplies local-day occurrences and distinct accepted/provisional count; context/optional/excluded counts and source-copy/conflict policy remain separate |
+| Tasks / tasks | TASK-04 implements approved groups/counts; current Brain mappings and API/UI are verified, while real change/failure timing and additional formats remain open |
 | Messages / important_messages | EMAIL-04 supplies selected messages and assessments; EMAIL-G02 decides relevance/count semantics |
 | Attention / alerts | Deterministic approved calendar/task/email findings; deduplicate by stable finding/item identities; unknown rules/coverage remain visible |
 | Summary | No narrative or timestamp until later approved generation |
@@ -123,21 +118,21 @@ Implementation status: normal-mode fetch, runtime response validation, availabil
 
 ### BRIEF-03 — Shared persistent acquisition foundation
 
-Implementation status: typed per-domain SQLite migrations/storage, stable source-key upserts, scoped source state, persistent Compose volume, supported configuration and one consistent read snapshot are implemented. Local Google credential protection and account authorization are implemented separately, pending coordinator security/runtime verification; they do not constitute acquisition. No provider acquisition, checkpoint reconciliation, scheduler, backup/restore proof, or full BRIEF-03 delivery is claimed.
+Implementation status: typed SQLite persistence, consistent snapshots, Calendar migrations/records/selection/decision storage, bounded reconciliation, lifecycle scheduler and private backup/restore utility are implemented in code. Calendar content gates remain off by default; restore/storage and acquisition verification are pending. The earlier Google credential verification record is separate and does not establish current Calendar verification or live access.
 
 - Objective: support real domain slices with one coherent configuration/storage/sync implementation.
 - Scope: shared SQLite schema/migrations/read snapshots, account/connection/project mapping, persistent volume, lifecycle-managed scheduler, per-scope source state/checkpoints and safe failures. Domain owners add their specific migrations/queries through this integration point.
 - Dependencies: BRIEF-01, EMAIL-01, TASK-01, CAL-01; SH-G01; SH-G02-CREDENTIAL for authorized account management and SH-G02-DATA before provider-content operations. Provider verification can run in parallel.
 - Acceptance: migrations work from clean/previous schema; restart retains IDs/state; consistent reads never combine half-committed scopes; incomplete acquisition cannot delete cache or mark successful coverage; process/scheduler ownership is explicit; backup/restore is demonstrated before real data reliance.
-- Verification: behavioral persistence/transaction tests and an actual container/volume restart plus backup/restore exercise. Real-adapter smoke proof follows in the domain acquisition milestones and BRIEF-04; it is not a circular prerequisite for this infrastructure milestone. Infrastructure checks alone do not prove live acquisition.
+- Verification: focused persistence/transaction tests are authored; the independent verifier must cover migrations, isolation, retention, restore and source-clear races. No checks for this Calendar implementation were run in this task; live adapter smoke proof still requires consent, private storage/backup and account permission.
 
 ### BRIEF-04 — Connected operational delivery without AI
 
 - Objective: deliver the first useful read-only Daily Brief from selected real providers.
-- Scope: integrate CAL-04, EMAIL-04 and TASK-04; configured polling/freshness, local-day timeline, task rules/filtering, message uncertainty, factual attention, restart and per-source failures. Summary remains visibly unavailable; changes remains unavailable unless BRIEF-G01 was explicitly resolved and implemented.
-- Dependencies: BRIEF-02, BRIEF-03, CAL-04, EMAIL-04, TASK-04 and all their required gates. TaskNotes access is a real dependency, not assumed to be solved.
-- Acceptance: authorized selected sources appear in one normal-mode brief with correct IDs/date semantics/coverage; failing one source leaves others usable and labeled correctly; data persists across restart; no fake AI output or baseline claims; no provider mutation; user-supplied scope/policy decisions are documented.
-- Verification: real authorized acquisition from each first provider -> SQLite -> product HTTP -> actual UI, source-change/resync behavior, restart, partial outage, logs and both themes/narrow layouts. Confirm live reads do not mutate task files, events, messages or email read state.
+- Scope: integrate Calendar-04 plus EMAIL-04 and TASK-04; configured polling/freshness, local-day agenda, task rules/filtering, message uncertainty, factual attention, restart and per-source failures. Calendar API/UI and sync code are implemented; no Gmail or TaskNotes sources are yet available. Summary remains visibly unavailable; changes remains unavailable unless an approved baseline exists.
+- Dependencies: BRIEF-02, BRIEF-03, Calendar-04, EMAIL-04, TASK-04 and their required gates. TaskNotes access remains a real dependency, not assumed solved. Calendar live source access additionally requires verified local content/backup safeguards, user consent and any employer permission.
+- Acceptance: only authorized selected sources appear in normal mode with correct IDs/date semantics/coverage; one failing source leaves others usable; data persists across restart; no fake AI output or baseline claims; no provider mutation; scope/policy decisions documented.
+- Verification: authorized first-provider acquisition -> SQLite -> HTTP -> actual UI, source change/resync, restart, partial outage, sanitized logs and both themes/narrow layouts. No integration-wide exercise is claimed here.
 
 ### BRIEF-05 — Explicit later morning baseline and AI capabilities
 

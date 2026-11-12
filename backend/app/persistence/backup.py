@@ -7,25 +7,55 @@ import stat
 import sys
 import tempfile
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from app.persistence.sqlite import SCHEMA_VERSION
 
-_REQUIRED_TABLES = {"source_accounts", "google_authorizations", "source_states", "task_records", "task_bodies"}
+_REQUIRED_TABLES = {
+    "projects",
+    "source_accounts",
+    "google_authorizations",
+    "source_states",
+    "task_records",
+    "task_bodies",
+    "task_project_mappings",
+    "tasknotes_configuration",
+    "calendars",
+    "calendar_events",
+    "calendar_discovery",
+    "calendar_selections",
+    "calendar_sync_generation",
+    "calendar_tombstones",
+    "calendar_event_observations",
+    "calendar_preferences",
+    "calendar_relationship_decisions",
+    "calendar_decision_sources",
+    "calendar_rule_settings",
+    "calendar_relationship_observations",
+}
+
+
+def _private_file(path: Path) -> bool:
+    if path.is_symlink() or not path.is_file():
+        return False
+    metadata = path.stat()
+    return metadata.st_uid == os.getuid() and not (stat.S_IMODE(metadata.st_mode) & 0o077)
 
 
 def _connect_read_only(path: Path) -> sqlite3.Connection:
-    if path.is_symlink() or not path.is_file():
-        raise ValueError("database path must be a regular, non-symlink file")
+    if not _private_file(path):
+        raise ValueError("database file must be private, regular, and owned by the current user")
     connection = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
     connection.execute("PRAGMA busy_timeout = 5000")
     return connection
 
 
 def _validate_database(connection: sqlite3.Connection) -> None:
-    if connection.execute("PRAGMA integrity_check").fetchone() != ("ok",):
+    integrity = connection.execute("PRAGMA integrity_check").fetchone()
+    if integrity is None or integrity[0] != "ok":
         raise ValueError("SQLite integrity check failed")
     if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
         raise ValueError("SQLite foreign-key check failed")
@@ -43,8 +73,8 @@ def _private_directory(path: Path) -> Path:
     if path.is_symlink():
         raise ValueError("backup directory must not be a symlink")
     if not path.exists():
-        if not path.parent.is_dir():
-            raise ValueError("backup directory parent must already exist")
+        if not path.parent.is_dir() or path.parent.is_symlink():
+            raise ValueError("backup directory parent must be an existing, non-symlink directory")
         path.mkdir(mode=0o700)
     metadata = path.stat()
     if not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != os.getuid():
@@ -99,27 +129,79 @@ def create_backup(
             temporary.unlink(missing_ok=True)
 
 
+def _expire_restored_calendar_content(
+    connection: sqlite3.Connection,
+    *,
+    now: datetime,
+    timezone: str,
+) -> None:
+    zone = ZoneInfo(timezone)
+    local_day = now.astimezone(zone).date()
+    start = datetime.combine(local_day - timedelta(days=7), time.min, tzinfo=zone).astimezone(UTC)
+    end = datetime.combine(local_day + timedelta(days=31), time.min, tzinfo=zone).astimezone(UTC)
+    rows = connection.execute(
+        """SELECT e.*, c.timezone FROM calendar_events e
+           JOIN calendars c ON c.id = e.calendar_id"""
+    ).fetchall()
+    for row in rows:
+        if row["span_kind"] == "timed":
+            keep = (
+                datetime.fromisoformat(row["end_at"]).astimezone(UTC) > start
+                and datetime.fromisoformat(row["start_at"]).astimezone(UTC) < end
+            )
+        else:
+            source_zone = ZoneInfo(row["timezone"] or timezone)
+            span_start = datetime.combine(
+                date.fromisoformat(row["start_date"]), time.min, tzinfo=source_zone
+            ).astimezone(UTC)
+            span_end = datetime.combine(
+                date.fromisoformat(row["end_date_exclusive"]), time.min, tzinfo=source_zone
+            ).astimezone(UTC)
+            keep = span_start < end and start < span_end
+        if not keep:
+            related = connection.execute(
+                """SELECT 1 FROM calendar_relationship_decisions
+                   WHERE kind='reserves' AND accepted=1
+                     AND (left_identity=? OR right_identity=?) LIMIT 1""",
+                (row["id"], row["id"]),
+            ).fetchone()
+            if not related:
+                connection.execute(
+                    "DELETE FROM calendar_event_observations WHERE event_id = ?", (row["id"],)
+                )
+            connection.execute("DELETE FROM calendar_events WHERE id = ?", (row["id"],))
+    cutoff = (now.astimezone(UTC) - timedelta(days=90)).isoformat()
+    connection.execute("DELETE FROM calendar_tombstones WHERE observed_at < ?", (cutoff,))
+    connection.execute("DELETE FROM calendar_event_observations WHERE observed_at < ?", (cutoff,))
+
+
 def restore_backup(
     backup_path: Path,
     database_path: Path,
     *,
     confirmed: bool,
     backend_stopped: bool,
+    timezone: str = "Europe/Warsaw",
+    now: datetime | None = None,
 ) -> Path:
     """Restore to a new private database; the caller must confirm and stop the backend."""
     if not confirmed or not backend_stopped:
         raise ValueError("restore requires explicit confirmation and an assertion that the backend is stopped")
     source_path = Path(backup_path)
     destination_path = Path(database_path)
-    if source_path.is_symlink() or not source_path.is_file():
-        raise ValueError("backup path must be a regular, non-symlink file")
-    source_metadata = source_path.stat()
-    if source_metadata.st_uid != os.getuid() or stat.S_IMODE(source_metadata.st_mode) & 0o077:
-        raise ValueError("backup file must be private and owned by the current user")
+    if not _private_file(source_path):
+        raise ValueError("backup file must be private, regular, and owned by the current user")
     if destination_path.exists() or destination_path.is_symlink():
         raise FileExistsError("restore target must not already exist")
-    if not destination_path.parent.is_dir() or destination_path.parent.is_symlink():
-        raise ValueError("restore target parent must be an existing, non-symlink directory")
+    if (
+        not destination_path.parent.is_dir()
+        or destination_path.parent.is_symlink()
+        or destination_path.parent.stat().st_uid != os.getuid()
+        or stat.S_IMODE(destination_path.parent.stat().st_mode) & 0o077
+    ):
+        raise ValueError("restore target parent must be an existing private directory")
+    ZoneInfo(timezone)
+    captured = (now or datetime.now(UTC)).astimezone(UTC)
 
     with closing(_connect_read_only(source_path)) as source:
         _validate_database(source)
@@ -131,14 +213,22 @@ def restore_backup(
         temporary = Path(temporary_name)
         try:
             with closing(sqlite3.connect(temporary, timeout=5)) as destination:
+                destination.row_factory = sqlite3.Row
                 source.backup(destination)
+                destination.execute("PRAGMA foreign_keys = ON")
                 destination.execute("BEGIN IMMEDIATE")
                 destination.execute(
                     """UPDATE source_states
-                       SET phase = CASE WHEN phase = 'disabled' THEN 'disabled' ELSE 'pending' END,
-                           stale = CASE WHEN phase = 'disabled' THEN stale ELSE 1 END,
-                           error_code = CASE WHEN phase = 'disabled' THEN error_code
-                                             ELSE 'restore_refresh_required' END"""
+                       SET phase=CASE WHEN phase='disabled' THEN 'disabled' ELSE 'pending' END,
+                           stale=CASE WHEN phase='disabled' THEN stale ELSE 1 END,
+                           error_code=CASE WHEN phase='disabled' THEN error_code
+                                           ELSE 'restore_refresh_required' END"""
+                )
+                destination.execute(
+                    "UPDATE calendar_sync_generation SET generation=generation+1"
+                )
+                _expire_restored_calendar_content(
+                    destination, now=captured, timezone=timezone
                 )
                 destination.execute("COMMIT")
                 _validate_database(destination)
@@ -159,6 +249,7 @@ def _parser() -> argparse.ArgumentParser:
     restore_parser.add_argument("--backup", type=Path, required=True)
     restore_parser.add_argument("--database", type=Path, required=True)
     restore_parser.add_argument("--confirm", action="store_true", help="confirm the restore operation")
+    restore_parser.add_argument("--timezone", default="Europe/Warsaw")
     restore_parser.add_argument(
         "--backend-stopped",
         action="store_true",
@@ -178,6 +269,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.database,
                 confirmed=args.confirm,
                 backend_stopped=args.backend_stopped,
+                timezone=args.timezone,
             )
     except (OSError, sqlite3.Error, ValueError) as error:
         print(f"Backup operation failed: {error}", file=sys.stderr)

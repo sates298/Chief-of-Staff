@@ -152,7 +152,9 @@ class DailyBriefTests(unittest.TestCase):
         self.assertEqual(brief.changes.data.entries, [])
 
         for metric in (
-            brief.metrics.meetings,
+            brief.metrics.events,
+            brief.metrics.context_events,
+            brief.metrics.optional_events,
             brief.metrics.tasks,
             brief.metrics.important_messages,
             brief.metrics.alerts,
@@ -332,11 +334,11 @@ class DailyBriefTests(unittest.TestCase):
 
         brief = self.compose()
 
-        self.assertEqual(brief.timeline.data, [])
+        self.assertEqual(brief.timeline.data.main, [])
         self.assertEqual(brief.timeline.availability.value, "pending")
         self.assertEqual(brief.timeline.reason_code, ReasonCode.TIMEZONE_REQUIRED)
-        self.assertIsNone(brief.metrics.meetings.value)
-        self.assertEqual(brief.metrics.meetings.availability.value, "pending")
+        self.assertIsNone(brief.metrics.events.value)
+        self.assertEqual(brief.metrics.events.availability.value, "pending")
 
     def test_message_projection_preserves_blank_source_text_and_provenance(self) -> None:
         email_source = SourceRef(
@@ -401,9 +403,9 @@ class DailyBriefTests(unittest.TestCase):
                 brief = self.compose("Europe/Warsaw")
 
                 self.assertEqual(brief.timeline.availability, Availability.PENDING)
-                self.assertIsNone(brief.metrics.meetings.value)
+                self.assertIsNone(brief.metrics.events.value)
                 self.assertEqual(
-                    brief.metrics.meetings.availability, Availability.PENDING
+                    brief.metrics.events.availability, Availability.PENDING
                 )
                 self.assertIsNone(brief.metrics.alerts.value)
                 self.assertEqual(brief.metrics.alerts.availability, Availability.PENDING)
@@ -421,10 +423,10 @@ class DailyBriefTests(unittest.TestCase):
 
         brief = self.compose("Europe/Warsaw")
 
-        self.assertEqual(brief.timeline.data, [])
+        self.assertEqual(brief.timeline.data.main, [])
         self.assertEqual(brief.timeline.availability, Availability.READY)
-        self.assertEqual(brief.metrics.meetings.value, 0)
-        self.assertEqual(brief.metrics.meetings.availability, Availability.READY)
+        self.assertEqual(brief.metrics.events.value, 0)
+        self.assertEqual(brief.metrics.events.availability, Availability.READY)
 
     def test_mixed_scopes_keep_partial_coverage_and_visible_rows_honest(self) -> None:
         day_start, _ = local_day_bounds(date(2026, 11, 7), "Europe/Warsaw")
@@ -459,11 +461,15 @@ class DailyBriefTests(unittest.TestCase):
         brief = self.compose("Europe/Warsaw")
 
         self.assertEqual(brief.timeline.availability, Availability.PARTIAL)
-        self.assertEqual(
-            [item.id for item in brief.timeline.data], [visible_event_id]
-        )
-        self.assertIsNone(brief.metrics.meetings.value)
-        self.assertEqual(brief.metrics.meetings.availability, Availability.PARTIAL)
+        visible_items = [
+            *brief.timeline.data.main,
+            *brief.timeline.data.context,
+            *brief.timeline.data.optional,
+            *brief.timeline.data.excluded,
+        ]
+        self.assertEqual([item.id for item in visible_items], [visible_event_id])
+        self.assertIsNone(brief.metrics.events.value)
+        self.assertEqual(brief.metrics.events.availability, Availability.PARTIAL)
         self.assertIsNone(brief.metrics.alerts.value)
 
     def test_stale_and_failed_cached_coverage_remain_partial(self) -> None:
@@ -488,8 +494,8 @@ class DailyBriefTests(unittest.TestCase):
 
                 self.assertEqual(brief.timeline.availability, Availability.PARTIAL)
                 self.assertTrue(brief.timeline.stale)
-                self.assertIsNone(brief.metrics.meetings.value)
-                self.assertEqual(brief.metrics.meetings.availability, Availability.PARTIAL)
+                self.assertIsNone(brief.metrics.events.value)
+                self.assertEqual(brief.metrics.events.availability, Availability.PARTIAL)
                 self.assertIsNone(brief.metrics.alerts.value)
 
     def test_error_without_current_coverage_is_unavailable_not_zero(self) -> None:
@@ -498,8 +504,8 @@ class DailyBriefTests(unittest.TestCase):
         brief = self.compose("Europe/Warsaw")
 
         self.assertEqual(brief.timeline.availability, Availability.UNAVAILABLE)
-        self.assertIsNone(brief.metrics.meetings.value)
-        self.assertEqual(brief.metrics.meetings.availability, Availability.UNAVAILABLE)
+        self.assertIsNone(brief.metrics.events.value)
+        self.assertEqual(brief.metrics.events.availability, Availability.UNAVAILABLE)
         self.assertIsNone(brief.metrics.alerts.value)
         self.assertEqual(brief.metrics.alerts.availability, Availability.UNAVAILABLE)
 
@@ -526,7 +532,7 @@ class DailyBriefTests(unittest.TestCase):
                 exact = self.compose("Europe/Warsaw", captured_at)
 
                 self.assertEqual(exact.timeline.availability, Availability.READY)
-                self.assertEqual(exact.metrics.meetings.value, 0)
+                self.assertEqual(exact.metrics.events.value, 0)
 
                 short_window = CoverageWindow(
                     start=InstantValue(value=start + timedelta(microseconds=1)),
@@ -542,7 +548,7 @@ class DailyBriefTests(unittest.TestCase):
                 partial = self.compose("Europe/Warsaw", captured_at)
 
                 self.assertEqual(partial.timeline.availability, Availability.PARTIAL)
-                self.assertIsNone(partial.metrics.meetings.value)
+                self.assertIsNone(partial.metrics.events.value)
 
 
 if __name__ == "__main__":

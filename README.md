@@ -1,16 +1,16 @@
 # Chief of Staff
 
-A read-only Daily Brief over typed SQLite snapshots. The base configuration is source-free; an opt-in TaskNotes adapter reads one explicitly selected task directory, synchronizes mapped metadata and bodies, and exposes persisted read-only details. The local Brain inbox is connected under its verified configuration. The Polish React UI consumes a FastAPI read API; Google OAuth credentials are encrypted outside SQLite, but Calendar/Gmail data acquisition, Gmail authorization, generated briefings, and all source mutations are not implemented. The labeled sample remains opt-in, and the selected theme is saved in browser local storage.
+A read-only Daily Brief over typed SQLite snapshots, combining the opt-in TaskNotes reader and gated Google Calendar acquisition, explicit per-calendar selection, local rules and a compact agenda. The selected Brain TaskNotes inbox has verified mappings, persisted details and read-only acquisition. Calendar content access still requires operator-verified storage/backup and human consent. Google credentials stay encrypted outside SQLite; Gmail acquisition, generated briefings and all source mutations remain unimplemented. The Polish UI keeps sample mode opt-in and saves the selected theme locally.
 
 ## Daily Brief layout
 
-All seven sections remain on one manually scrolled page: AI summary, four overview metrics, timeline and tasks side by side, attention and messages below, then changes since morning across the full width. Narrow screens stack the cards.
+All seven sections remain on one manually scrolled page: AI summary, six overview metrics, timeline and tasks side by side, attention and messages below, then changes since morning across the full width. Narrow screens stack the cards.
 
 The task panel keeps the three product groups `Na dziś`, `Jeśli będzie okazja`, and `Nadchodzące`. Optional and future groups start collapsed. Records without approved grouping rules stay inspectable in a separate pending-rules diagnostic; they are not assigned to a product group. A project filter scopes task groups. Task-row project names use distinct tinted highlights, retained in this browser across filtering, refresh, reload and light/dark themes. Any cached task not Done/Canceled reserves its project's color, including hidden Backlog and later deadlines; unknown statuses conservatively retain it. Projects with only terminal tasks or no tasks release their colors for reuse without recoloring the remaining active projects. Sample colors are stored separately. Priority is a line-height colored dot with a Polish label on hover or keyboard focus; an unset priority has no dot. Status, deadline, and explicit daily plans remain independent; suggestion badges appear only in the opt-in illustrative sample. There are no task completion or editing controls.
 
 Use **Pokaż przykład** or append `?demo=1` to inspect illustrative tasks, calendar events, messages, and changes. The sample banner distinguishes these fixtures from source data. Return to the normal view with the provided control. Normal mode fetches `GET /api/daily-brief` and never falls back to sample data; sample mode is frontend-only.
 
-Timeline entries preserve source event status, including canceled, tentative, and unknown states. All-day events display their inclusive date range without changing the canonical exclusive end. Calendar readiness requires complete coverage of the requested local day; incomplete or old-window coverage cannot establish an exact zero meetings or alerts count.
+Timeline entries preserve occurrence identity and provider status, show compact event and linked-block names/calendar names/times, and expose detail in a centered native dialog. All-day events display their inclusive date range without changing the canonical exclusive end. Calendar counts use `metrics.events` for main accepted/provisional commitments, with separate context and optional counts; incomplete or stale coverage is visibly partial, not an exact total.
 
 ## Run with Docker Compose
 
@@ -19,22 +19,22 @@ docker compose up --build -d
 docker compose ps
 ```
 
-Open the canonical URL http://127.0.0.1:8080. The frontend and API bind to host loopback only; use this exact host for Integracje (the `localhost` alias is rejected by account-management routes). SQLite lives in the persistent `cos_data` volume at `/data/daily-brief.sqlite3` by default. Set `COS_SQLITE_PATH` only to another path under `/data` if it must persist. The user-selected application timezone is `Europe/Warsaw`, the default in Compose and local development; `COS_TIMEZONE` can override it with another valid IANA zone. An absent or empty environment value retains the default. Source-free responses still have unavailable metrics, but their date is the actual Warsaw local date.
+Open the canonical URL http://127.0.0.1:8080. The frontend and API bind to host loopback only; use this exact host for Integracje (the `localhost` alias is rejected by account-management routes). SQLite lives in the persistent `cos_data` volume at `/data/daily-brief.sqlite3` by default. Set `COS_SQLITE_PATH` only to another path under `/data` if it must persist. The user-selected application timezone is `Europe/Warsaw`, the default in Compose and local development; `COS_TIMEZONE` can override it with another valid IANA zone. An absent or empty environment value retains the default. Source-free responses still have unavailable metrics, but their date is the actual Warsaw local date. Calendar content is operational cache only; Compose volume location/protection and backups are not assumed private without operator verification.
 
 ```sh
 curl http://localhost:8000/api/health
 curl http://localhost:8080/api/health
-curl http://localhost:8000/api/daily-brief
-curl http://localhost:8080/api/daily-brief
+curl -H 'Host: 127.0.0.1:8080' -H 'X-CoS-Request: daily-brief' http://127.0.0.1:8000/api/daily-brief
+curl -H 'X-CoS-Request: daily-brief' http://127.0.0.1:8080/api/daily-brief
 docker compose logs
 docker compose down
 ```
 
-Health returns `{"status":"ok"}` for process reachability, independently of Daily Brief source availability. SQLite migrations run on startup; storage read failures return HTTP 503 rather than an empty successful response. The base Compose stack needs no OAuth client file or encryption key. Supported `COS_` settings are `COS_SQLITE_PATH`, `COS_TIMEZONE`, `COS_CREDENTIAL_DIRECTORY`, `COS_KEY_HANDOFF_PATH`, `COS_PUBLIC_ORIGIN`, `COS_TASKNOTES_RUNTIME`, `COS_TASKNOTES_MOUNTED_HOST_PATH`, and `COS_TASKNOTES_MOUNTED_ARCHIVE_HOST_PATH`; unknown `COS_` settings fail fast.
+Health returns `{"status":"ok"}` for process reachability, independently of source availability. SQLite migrations run on startup; storage read failures return HTTP 503, not an empty success. The base stack needs no OAuth client or encryption key. Supported settings are `COS_SQLITE_PATH`, `COS_TIMEZONE`, `COS_CREDENTIAL_DIRECTORY`, `COS_KEY_HANDOFF_PATH`, `COS_PUBLIC_ORIGIN`, `COS_TASKNOTES_RUNTIME`, `COS_TASKNOTES_MOUNTED_HOST_PATH`, `COS_TASKNOTES_MOUNTED_ARCHIVE_HOST_PATH`, `COS_CALENDAR_DATA_ENABLED`, and `COS_CALENDAR_BACKUP_READY`; unknown `COS_` settings fail fast. Calendar flags default false; backup readiness is an operator attestation, not an audit.
 
 ## Local Google account authorization
 
-Open Integracje at the canonical loopback URL, for example <http://127.0.0.1:8080/integrations>. Authorization metadata and verified Google account identity may be stored in SQLite; refresh tokens are AES-GCM encrypted in the separate `cos_credentials` volume. Google access tokens remain in backend memory. OAuth consent is not a synchronized Calendar source: Calendar source selection/acquisition, Google event and mail ingestion, and the Google provider scheduler remain unimplemented. TaskNotes uses its separate opt-in configured reader and refresh service.
+Open Integracje at <http://127.0.0.1:8080/integrations>. Verified Google identity and authorization metadata may be stored in SQLite; refresh tokens are encrypted in `cos_credentials`, and access tokens stay in memory. Calendar acquisition requires both Calendar flags and explicit calendar selection after authorization. OAuth alone never establishes a ready source. Bounded scheduled reads populate SQLite; agenda/detail GETs read the cache only. TaskNotes uses its separate opt-in reader and refresh service.
 
 The opt-in Compose override uses a Google Desktop OAuth client JSON file. It contains a client secret, not an account token; do not commit it:
 
@@ -113,6 +113,17 @@ docker compose -f compose.yaml -f compose.tasknotes.yaml up -d
 
 Restored source states become stale/pending until the next successful read. SQLite backups do not include the separate encrypted Google credential volume or macOS Keychain; absent credentials require reconnecting. The example backup directory is inside persistent `cos_data`; copy backup files to separate user-managed private storage to protect them from volume deletion, and delete snapshots deliberately when their retained task bodies are no longer needed.
 
+## Calendar cache and backup
+
+Calendar content is a bounded operational cache, not a permanent archive. Do not set `COS_CALENDAR_DATA_ENABLED=true` or `COS_CALENDAR_BACKUP_READY=true` until the operator has verified permissions and protection for the actual SQLite volume and a private backup destination; both defaults are false. The backup utility is an adapted private SQLite snapshot/restore path:
+
+```sh
+python -m app.persistence.backup backup --database /data/daily-brief.sqlite3 --directory /path/to/private-backup-directory
+python -m app.persistence.backup restore --backup /path/to/private-backup.sqlite3 --database /data/restored.sqlite3 --timezone Europe/Warsaw --confirm --backend-stopped
+```
+
+Run it in the backend environment with access to those paths. Backup directories must already have a private parent; database/backup files are owner-only. Stop the backend before restore and use a new nonexistent target path. Restore checks schema/integrity/permissions, removes expired Calendar content, and marks enabled source coverage pending/stale. The utility does not rotate backups, provide off-host protection, or prove that Docker volumes/backups are on encrypted/private storage. Backups include sensitive provider content; treat export, retention and deletion accordingly.
+
 
 ## Local development and checks
 
@@ -156,7 +167,7 @@ See [architecture](docs/ARCHITECTURE.md), [decisions](docs/DECISIONS.md), [open 
 
 See the [concise project roadmap](docs/ROADMAP.md) for the next features in implementation order; detailed contracts and acceptance criteria remain in the plans below.
 
-The current implementation includes BRIEF-01/02, the source-state/read-snapshot foundation from BRIEF-03, the local Google authorization/credential-protection base, and the configurable read-only TaskNotes acquisition, persistence, Daily Brief details and manual SQLite backup/restore code. TaskNotes remains opt-in and live source configuration/access/schema are unverified. Calendar selection/acquisition/synchronization, Gmail authorization/data, generated briefings, and connected BRIEF-04/05 capabilities remain unimplemented. Google consent is account authorization only; it does not mark a Calendar source ready or populate metrics. [Verification](docs/VERIFICATION.md) separates observed checks from pending gates and live prerequisites.
+The implementation includes BRIEF-01/02, shared configuration/SQLite snapshots, local Google authorization, configurable read-only TaskNotes acquisition/details, and the gated Google Calendar adapter, selection/scheduler, local decisions and agenda/detail/settings API/UI. Private SQLite backup/restore supports both domains. Calendar acquisition defaults off pending operator storage/backup evidence and human consent. Gmail, generated briefings and full cross-domain BRIEF-04/05 remain incomplete. [Verification](docs/VERIFICATION.md) separates observed checks, historical passes and remaining live prerequisites.
 
 Start with [shared architecture and contracts](docs/plans/SHARED_CONTRACTS.md), which defines identity, configuration, SQLite/sync behavior, ownership, dependencies and unresolved gates.
 
@@ -167,4 +178,4 @@ Start with [shared architecture and contracts](docs/plans/SHARED_CONTRACTS.md), 
 | [Calendars](docs/plans/CALENDAR_PLAN.md) | Calendar/event models, Google acquisition, timeline/conflicts and later iCloud |
 | [Daily Brief](docs/plans/DAILY_BRIEF_PLAN.md) | Implemented API/UI and shared storage foundation, then connected rollout and later analysis |
 
-Selected roadmap: local single-user Docker with SQLite; Google account authorization is implemented only as a credential-security base. TaskNotes is the first connected read-only provider: the current Brain inbox, reference-only archive dependency metadata, settings, cache, persisted details, backup/restore and Daily Brief projection are implemented and exercised. Real iCloud failure/change timing and additional source formats still need verification; see the verification report. Calendar/Gmail acquisition follows; AI and the morning change baseline remain deferred.
+Selected roadmap: local single-user Docker with SQLite. TaskNotes is the first connected provider; its current Brain inbox, reference-only archive dependency metadata, cache, details and Daily Brief projection have been exercised. A gated read-only Google Calendar slice is also implemented, without live Calendar access. Real iCloud failure/change timing and additional TaskNotes formats remain open. Gmail, AI and the morning baseline remain deferred.

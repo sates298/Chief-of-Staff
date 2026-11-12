@@ -9,7 +9,6 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
-_DEFAULT_TIMEZONE = "Europe/Warsaw"
 _SUPPORTED_ENV = {
     "COS_SQLITE_PATH",
     "COS_TIMEZONE",
@@ -19,7 +18,11 @@ _SUPPORTED_ENV = {
     "COS_TASKNOTES_RUNTIME",
     "COS_TASKNOTES_MOUNTED_HOST_PATH",
     "COS_TASKNOTES_MOUNTED_ARCHIVE_HOST_PATH",
+    "COS_CALENDAR_DATA_ENABLED",
+    "COS_CALENDAR_BACKUP_READY",
 }
+
+_DEFAULT_TIMEZONE = "Europe/Warsaw"
 
 
 class AppConfig(BaseModel):
@@ -34,6 +37,8 @@ class AppConfig(BaseModel):
     tasknotes_runtime: Literal["host", "docker"] = "host"
     tasknotes_mounted_host_path: Path | None = None
     tasknotes_mounted_archive_host_path: Path | None = None
+    calendar_data_enabled: bool = False
+    calendar_backup_ready: bool = False
 
     @field_validator("sqlite_path", mode="before")
     @classmethod
@@ -113,6 +118,13 @@ class AppConfig(BaseModel):
         return f"{self.public_origin}/api/integrations/google/callback"
 
 
+def _env_bool(values: Mapping[str, str], name: str) -> bool:
+    raw = values.get(name, "false").strip().lower()
+    if raw not in {"true", "false", "1", "0"}:
+        raise ValueError(f"{name} must be true or false")
+    return raw in {"true", "1"}
+
+
 def load_config(environ: Mapping[str, str] | None = None) -> AppConfig:
     """Load supported COS settings and reject ignored COS options."""
     values = os.environ if environ is None else environ
@@ -137,4 +149,6 @@ def load_config(environ: Mapping[str, str] | None = None) -> AppConfig:
         tasknotes_mounted_archive_host_path=values.get(
             "COS_TASKNOTES_MOUNTED_ARCHIVE_HOST_PATH"
         ),
+        calendar_data_enabled=_env_bool(values, "COS_CALENDAR_DATA_ENABLED"),
+        calendar_backup_ready=_env_bool(values, "COS_CALENDAR_BACKUP_READY"),
     )

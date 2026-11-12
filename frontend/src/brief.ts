@@ -59,6 +59,7 @@ type Section<T> = {
 type Metric = { value: number | null; availability: Availability; stale: boolean };
 type TaskStatus = "backlog" | "todo" | "in_progress" | "done" | "canceled" | "unknown";
 type EventStatus = "confirmed" | "tentative" | "canceled" | "unknown";
+type ParticipationResponse = "accepted" | "declined" | "tentative" | "needs_action";
 type EventSpan =
   | {
       kind: "timed";
@@ -102,15 +103,108 @@ type TaskSectionData = {
   future: TaskItem[];
   pending_rules: TaskItem[];
 };
-type TimelineItem = {
+export type CalendarEventVariant = {
   id: string;
-  source: SourceRef;
   calendar_id: string;
-  calendar_name: string | null;
+  calendar_name: string;
   title: string | null;
   span: EventSpan;
   status: EventStatus;
   busy: boolean | null;
+  participation: ParticipationResponse | null;
+  description: string | null;
+  location: string | null;
+  join_url: string | null;
+  source_url: string | null;
+  series_id: string | null;
+  original_start: TemporalValue | null;
+};
+export type CalendarBlockLink = {
+  group_id: string;
+  title: string | null;
+  calendar_names: string[];
+  variants: CalendarEventVariant[];
+  origin: "rule" | "manual";
+  warnings: string[];
+};
+export type CalendarAgendaItem = {
+  id: string;
+  title: string | null;
+  span: EventSpan | null;
+  calendar_names: string[];
+  variants: CalendarEventVariant[];
+  category: "commitment" | "context" | "optional" | "excluded";
+  participation: "accepted" | "provisional" | "declined" | "unknown";
+  availability: boolean | null;
+  relevance: "relevant" | "irrelevant" | null;
+  linked_blocks: CalendarBlockLink[];
+  warnings: string[];
+  relationship_review: boolean;
+  is_block: boolean;
+};
+export type CalendarConflict = {
+  id: string;
+  first_group_id: string;
+  second_group_id: string;
+  certainty: "confirmed" | "possible";
+  reason: string;
+};
+type AgendaData = {
+  main: CalendarAgendaItem[];
+  context: CalendarAgendaItem[];
+  optional: CalendarAgendaItem[];
+  excluded: CalendarAgendaItem[];
+  conflicts: CalendarConflict[];
+  event_count: number;
+  contextual_count: number;
+  optional_count: number;
+  excluded_count: number;
+  count_uncertain: boolean;
+  count_explanation: string | null;
+};
+export type CalendarRelationshipDecisionView = {
+  left_id: string;
+  right_id: string;
+  kind: "equivalent" | "reserves" | "separate";
+  scope: "occurrence" | "series";
+  accepted: boolean;
+};
+export type CalendarEventDetail = {
+  item: CalendarAgendaItem;
+  source_variants: CalendarEventVariant[];
+  relationship_candidates: CalendarAgendaItem[];
+  relationship_decisions: CalendarRelationshipDecisionView[];
+  source_states: SourceState[];
+  series_available: boolean;
+};
+
+export type CalendarCatalogItem = {
+  account_id: string;
+  calendar_external_id: string;
+  calendar_id: string;
+  name: string;
+  timezone: string | null;
+  access_role: string | null;
+  discovered_at: string;
+  selected: boolean;
+  participating: boolean;
+};
+export type CalendarAccount = {
+  id: string;
+  display_name: string;
+  authorization_status: string;
+  credential_status: string;
+  capabilities: string[];
+  last_error_code: string | null;
+};
+export type CalendarSettingsData = {
+  csrf_token: string;
+  source_gate_errors: string[];
+  accounts: CalendarAccount[];
+  catalogs: CalendarCatalogItem[];
+  source_states: SourceState[];
+  selections: { account_id: string; calendar_external_id: string; selected: boolean; participating: boolean }[];
+  rules: { busy_rule_enabled: boolean; busy_markers: string[]; calendar_scope: string[] };
 };
 type EmailItem = {
   id: string;
@@ -131,12 +225,14 @@ export type DailyBriefResponse = {
   active_task_project_ids: string[];
   summary: Section<{ narrative: string | null; generated_at: string | null }>;
   metrics: {
-    meetings: Metric;
+    events: Metric;
+    context_events: Metric;
+    optional_events: Metric;
     tasks: Metric;
     important_messages: Metric;
     alerts: Metric;
   };
-  timeline: Section<TimelineItem[]>;
+  timeline: Section<AgendaData>;
   tasks: Section<TaskSectionData>;
   attention: Section<{
     id: string;
@@ -175,6 +271,39 @@ export type BriefItem = {
   sourceLabel?: string;
   badges: Badge[];
 };
+export type CalendarAgendaDisplayItem = {
+  id: string;
+  title: string;
+  time: string;
+  timeStatus: "past" | "current" | "upcoming" | "all_day";
+  calendarNames: string[];
+  category: CalendarAgendaItem["category"];
+  participation: CalendarAgendaItem["participation"];
+  availability: boolean | null;
+  linkedBlocks: {
+    groupId: string;
+    title: string;
+    calendarNames: string[];
+    time: string;
+    origin: "rule" | "manual";
+    warnings: string[];
+  }[];
+  warnings: string[];
+  relationshipReview: boolean;
+};
+export type AgendaDisplay = {
+  main: CalendarAgendaDisplayItem[];
+  context: CalendarAgendaDisplayItem[];
+  optional: CalendarAgendaDisplayItem[];
+  excluded: CalendarAgendaDisplayItem[];
+  conflicts: CalendarConflict[];
+  eventCount: number;
+  contextualCount: number;
+  optionalCount: number;
+  excludedCount: number;
+  countUncertain: boolean;
+  countExplanation: string | null;
+};
 export type TaskGroup = "today" | "optional" | "future";
 export type DisplayTask = {
   id: string;
@@ -196,7 +325,7 @@ type DisplaySection<T> = {
   reasonCode: ReasonCode | null;
 };
 export type MetricView = {
-  id: "meetings" | "tasks" | "important_messages" | "alerts";
+  id: "events" | "context_events" | "optional_events" | "tasks" | "important_messages" | "alerts";
   value: number | null;
   availability: Availability | null;
   stale: boolean;
@@ -208,7 +337,7 @@ export type BriefPresentation = {
   activeTaskProjectIds: string[];
   summary: DisplaySection<{ narrative: string | null }>;
   metrics: MetricView[];
-  timeline: DisplaySection<BriefItem[]>;
+  timeline: DisplaySection<AgendaDisplay>;
   tasks: DisplaySection<DisplayTaskData>;
   attention: DisplaySection<BriefItem[]>;
   messages: DisplaySection<BriefItem[]>;
@@ -243,6 +372,12 @@ function text(value: unknown, path: string): string {
   return value;
 }
 
+function calendarDisplayName(value: string): string {
+  if (value === "Unnamed calendar") return copy.calendarSettings.unnamedCalendar;
+  if (value === "Unknown calendar") return copy.calendarSettings.unknownCalendar;
+  return value;
+}
+
 function nullableText(value: unknown, path: string): string | null {
   return value === null ? null : text(value, path);
 }
@@ -251,13 +386,28 @@ function nullableString(value: unknown, path: string): string | null {
   if (value !== null && typeof value !== "string") {
     throw new Error(`${path} must be text or null`);
   }
+
   return value;
+}
+
+function calendarCountExplanation(value: unknown, path: string): string | null {
+  if (value === null) return null;
+  oneOf(value, ["calendar_relationships_uncertain"] as const, path);
+  return copy.agenda.countUncertain;
 }
 
 function stableId(value: unknown, path: string): string {
   const result = text(value, path);
   if (!/^[\da-f]{8}-[\da-f]{4}-5[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(result)) {
     throw new Error(`${path} must be a stable UUID`);
+  }
+  return result;
+}
+
+function accountId(value: unknown, path: string): string {
+  const result = text(value, path);
+  if (!/^[\da-f]{8}-[\da-f]{4}-[45][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(result)) {
+    throw new Error(`${path} must be an account UUID`);
   }
   return result;
 }
@@ -453,34 +603,200 @@ export function parseTaskDetailResponse(value: unknown): TaskDetailResponse {
   };
 }
 
-function parseTimeline(value: unknown, path: string): TimelineItem {
-  const row = object(value, path);
-  const spanRow = object(row.span, `${path}.span`);
-  let span: EventSpan;
+function parseEventSpan(value: unknown, path: string): EventSpan {
+  const spanRow = object(value, path);
   if (spanRow.kind === "timed") {
-    const start = instant(spanRow.start_at, `${path}.span.start_at`);
-    const end = instant(spanRow.end_at, `${path}.span.end_at`);
-    if (Date.parse(end) <= Date.parse(start)) throw new Error(`${path}.span must have positive duration`);
-    const sourceTimezone = nullableText(spanRow.source_timezone, `${path}.span.source_timezone`);
+    const start = instant(spanRow.start_at, `${path}.start_at`);
+    const end = instant(spanRow.end_at, `${path}.end_at`);
+    if (Date.parse(end) <= Date.parse(start)) throw new Error(`${path} must have positive duration`);
+    const sourceTimezone = nullableText(spanRow.source_timezone, `${path}.source_timezone`);
     if (sourceTimezone !== null) new Intl.DateTimeFormat("en", { timeZone: sourceTimezone });
-    span = { kind: "timed", start_at: start, end_at: end, source_timezone: sourceTimezone };
-  } else if (spanRow.kind === "all_day") {
-    const start = dateOnly(spanRow.start_date, `${path}.span.start_date`);
-    const end = dateOnly(spanRow.end_date_exclusive, `${path}.span.end_date_exclusive`);
-    if (end <= start) throw new Error(`${path}.span must have positive duration`);
-    span = { kind: "all_day", start_date: start, end_date_exclusive: end };
-  } else {
-    throw new Error(`${path}.span.kind is invalid`);
+    return { kind: "timed", start_at: start, end_at: end, source_timezone: sourceTimezone };
   }
+  if (spanRow.kind === "all_day") {
+    const start = dateOnly(spanRow.start_date, `${path}.start_date`);
+    const end = dateOnly(spanRow.end_date_exclusive, `${path}.end_date_exclusive`);
+    if (end <= start) throw new Error(`${path} must have positive duration`);
+    return { kind: "all_day", start_date: start, end_date_exclusive: end };
+  }
+  throw new Error(`${path}.kind is invalid`);
+}
+
+function safeHttpsUrl(value: unknown, path: string): string | null {
+  const result = nullableString(value, path);
+  if (result === null) return null;
+  try {
+    const parsed = new URL(result);
+    if (parsed.protocol !== "https:" || !parsed.hostname || parsed.username || parsed.password) {
+      throw new Error(`${path} must be a safe HTTPS URL`);
+    }
+  } catch {
+    throw new Error(`${path} must be a safe HTTPS URL`);
+  }
+  return result;
+}
+
+function parseCalendarVariant(value: unknown, path: string): CalendarEventVariant {
+  const row = object(value, path);
+  const participationValue = row.participation === null
+    ? null
+    : oneOf(row.participation, ["accepted", "declined", "tentative", "needs_action"] as const, `${path}.participation`);
   return {
     id: stableId(row.id, `${path}.id`),
-    source: parseSourceRef(row.source, `${path}.source`),
     calendar_id: text(row.calendar_id, `${path}.calendar_id`),
-    calendar_name: nullableString(row.calendar_name, `${path}.calendar_name`),
+    calendar_name: calendarDisplayName(text(row.calendar_name, `${path}.calendar_name`)),
     title: nullableString(row.title, `${path}.title`),
-    span,
+    span: parseEventSpan(row.span, `${path}.span`),
     status: oneOf(row.status, eventStatuses, `${path}.status`),
     busy: row.busy === null ? null : boolean(row.busy, `${path}.busy`),
+    participation: participationValue,
+    description: nullableString(row.description, `${path}.description`),
+    location: nullableString(row.location, `${path}.location`),
+    join_url: safeHttpsUrl(row.join_url, `${path}.join_url`),
+    source_url: safeHttpsUrl(row.source_url, `${path}.source_url`),
+    series_id: nullableString(row.series_id, `${path}.series_id`),
+    original_start: row.original_start === null ? null : parseTemporal(row.original_start, `${path}.original_start`),
+  };
+}
+
+function parseCalendarBlock(value: unknown, path: string): CalendarBlockLink {
+  const row = object(value, path);
+  return {
+    group_id: stableId(row.group_id, `${path}.group_id`),
+    title: nullableString(row.title, `${path}.title`),
+    calendar_names: stringArray(row.calendar_names, text, `${path}.calendar_names`).map(calendarDisplayName),
+    variants: stringArray(row.variants, parseCalendarVariant, `${path}.variants`),
+    origin: oneOf(row.origin, ["rule", "manual"] as const, `${path}.origin`),
+    warnings: stringArray(row.warnings, text, `${path}.warnings`),
+  };
+}
+
+function parseAgendaItem(value: unknown, path: string): CalendarAgendaItem {
+  const row = object(value, path);
+  return {
+    id: stableId(row.id, `${path}.id`),
+    title: nullableString(row.title, `${path}.title`),
+    span: row.span === null ? null : parseEventSpan(row.span, `${path}.span`),
+    calendar_names: stringArray(row.calendar_names, text, `${path}.calendar_names`).map(calendarDisplayName),
+    variants: stringArray(row.variants, parseCalendarVariant, `${path}.variants`),
+    category: oneOf(row.category, ["commitment", "context", "optional", "excluded"] as const, `${path}.category`),
+    participation: oneOf(row.participation, ["accepted", "provisional", "declined", "unknown"] as const, `${path}.participation`),
+    availability: row.availability === null ? null : boolean(row.availability, `${path}.availability`),
+    relevance: row.relevance === null
+      ? null
+      : oneOf(row.relevance, ["relevant", "irrelevant"] as const, `${path}.relevance`),
+    linked_blocks: stringArray(row.linked_blocks, parseCalendarBlock, `${path}.linked_blocks`),
+    warnings: stringArray(row.warnings, text, `${path}.warnings`),
+    relationship_review: boolean(row.relationship_review, `${path}.relationship_review`),
+    is_block: boolean(row.is_block, `${path}.is_block`),
+  };
+}
+
+function parseCalendarRelationshipDecision(value: unknown, path: string): CalendarRelationshipDecisionView {
+  const row = object(value, path);
+  return {
+    left_id: text(row.left_id, `${path}.left_id`),
+    right_id: text(row.right_id, `${path}.right_id`),
+    kind: oneOf(row.kind, ["equivalent", "reserves", "separate"] as const, `${path}.kind`),
+    scope: oneOf(row.scope, ["occurrence", "series"] as const, `${path}.scope`),
+    accepted: boolean(row.accepted, `${path}.accepted`),
+  };
+}
+
+function parseCalendarConflict(value: unknown, path: string): CalendarConflict {
+  const row = object(value, path);
+  return {
+    id: stableId(row.id, `${path}.id`),
+    first_group_id: stableId(row.first_group_id, `${path}.first_group_id`),
+    second_group_id: stableId(row.second_group_id, `${path}.second_group_id`),
+    certainty: oneOf(row.certainty, ["confirmed", "possible"] as const, `${path}.certainty`),
+    reason: text(row.reason, `${path}.reason`),
+  };
+}
+
+function parseAgenda(value: unknown, path: string): AgendaData {
+  const row = object(value, path);
+  const integer = (input: unknown, field: string) => {
+    if (typeof input !== "number" || !Number.isInteger(input) || input < 0) {
+      throw new Error(`${field} must be a non-negative integer`);
+    }
+    return input;
+  };
+  return {
+    main: stringArray(row.main, parseAgendaItem, `${path}.main`),
+    context: stringArray(row.context, parseAgendaItem, `${path}.context`),
+    optional: stringArray(row.optional, parseAgendaItem, `${path}.optional`),
+    excluded: stringArray(row.excluded, parseAgendaItem, `${path}.excluded`),
+    conflicts: stringArray(row.conflicts, parseCalendarConflict, `${path}.conflicts`),
+    event_count: integer(row.event_count, `${path}.event_count`),
+    contextual_count: integer(row.contextual_count, `${path}.contextual_count`),
+    optional_count: integer(row.optional_count, `${path}.optional_count`),
+    excluded_count: integer(row.excluded_count, `${path}.excluded_count`),
+    count_uncertain: boolean(row.count_uncertain, `${path}.count_uncertain`),
+    count_explanation: calendarCountExplanation(row.count_explanation, `${path}.count_explanation`),
+  };
+}
+
+export function parseCalendarEventDetail(value: unknown): CalendarEventDetail {
+  const row = object(value, "calendar detail");
+  return {
+    item: parseAgendaItem(row.item, "calendar detail.item"),
+    source_variants: stringArray(row.source_variants, parseCalendarVariant, "calendar detail.source_variants"),
+    relationship_candidates: stringArray(row.relationship_candidates, parseAgendaItem, "calendar detail.relationship_candidates"),
+    relationship_decisions: stringArray(row.relationship_decisions, parseCalendarRelationshipDecision, "calendar detail.relationship_decisions"),
+    source_states: stringArray(row.source_states, parseSourceState, "calendar detail.source_states"),
+    series_available: boolean(row.series_available, "calendar detail.series_available"),
+  };
+}
+
+function parseCalendarCatalog(value: unknown, path: string): CalendarCatalogItem {
+  const row = object(value, path);
+  return {
+    account_id: accountId(row.account_id, `${path}.account_id`),
+    calendar_external_id: text(row.calendar_external_id, `${path}.calendar_external_id`),
+    calendar_id: text(row.calendar_id, `${path}.calendar_id`),
+    name: calendarDisplayName(text(row.name, `${path}.name`)),
+    timezone: nullableString(row.timezone, `${path}.timezone`),
+    access_role: nullableString(row.access_role, `${path}.access_role`),
+    discovered_at: instant(row.discovered_at, `${path}.discovered_at`),
+    selected: boolean(row.selected, `${path}.selected`),
+    participating: boolean(row.participating, `${path}.participating`),
+  };
+}
+
+export function parseCalendarSettings(value: unknown): CalendarSettingsData {
+  const row = object(value, "calendar settings");
+  const rules = object(row.rules, "calendar settings.rules");
+  return {
+    csrf_token: text(row.csrf_token, "calendar settings.csrf_token"),
+    source_gate_errors: stringArray(row.source_gate_errors, text, "calendar settings.source_gate_errors"),
+    accounts: stringArray(row.accounts, (value, path) => {
+      const account = object(value, path);
+      return {
+        id: accountId(account.id, `${path}.id`),
+        display_name: text(account.display_name, `${path}.display_name`),
+        authorization_status: text(account.authorization_status, `${path}.authorization_status`),
+        credential_status: text(account.credential_status, `${path}.credential_status`),
+        capabilities: stringArray(account.capabilities, text, `${path}.capabilities`),
+        last_error_code: nullableString(account.last_error_code, `${path}.last_error_code`),
+      };
+    }, "calendar settings.accounts"),
+    catalogs: stringArray(row.catalogs, parseCalendarCatalog, "calendar settings.catalogs"),
+    source_states: stringArray(row.source_states, parseSourceState, "calendar settings.source_states"),
+    selections: stringArray(row.selections, (value, path) => {
+      const selection = object(value, path);
+      return {
+        account_id: accountId(selection.account_id, `${path}.account_id`),
+        calendar_external_id: text(selection.calendar_external_id, `${path}.calendar_external_id`),
+        selected: boolean(selection.selected, `${path}.selected`),
+        participating: boolean(selection.participating, `${path}.participating`),
+      };
+    }, "calendar settings.selections"),
+    rules: {
+      busy_rule_enabled: boolean(rules.busy_rule_enabled, "calendar settings.rules.busy_rule_enabled"),
+      busy_markers: stringArray(rules.busy_markers, text, "calendar settings.rules.busy_markers"),
+      calendar_scope: stringArray(rules.calendar_scope, text, "calendar settings.rules.calendar_scope"),
+    },
   };
 }
 
@@ -556,11 +872,7 @@ export function parseDailyBrief(value: unknown): DailyBriefResponse {
     };
   }, "response.summary");
   const metricsRow = object(row.metrics, "response.metrics");
-  const timeline = parseSection(
-    row.timeline,
-    (items, path) => stringArray(items, parseTimeline, path),
-    "response.timeline",
-  );
+  const timeline = parseSection(row.timeline, parseAgenda, "response.timeline");
   const tasks = parseSection(row.tasks, parseTaskGroups, "response.tasks");
   const attention = parseSection(
     row.attention,
@@ -609,7 +921,9 @@ export function parseDailyBrief(value: unknown): DailyBriefResponse {
     active_task_project_ids: activeTaskProjectIds,
     summary,
     metrics: {
-      meetings: parseMetric(metricsRow.meetings, "response.metrics.meetings"),
+      events: parseMetric(metricsRow.events, "response.metrics.events"),
+      context_events: parseMetric(metricsRow.context_events, "response.metrics.context_events"),
+      optional_events: parseMetric(metricsRow.optional_events, "response.metrics.optional_events"),
       tasks: parseMetric(metricsRow.tasks, "response.metrics.tasks"),
       important_messages: parseMetric(metricsRow.important_messages, "response.metrics.important_messages"),
       alerts: parseMetric(metricsRow.alerts, "response.metrics.alerts"),
@@ -688,26 +1002,121 @@ function taskPresentation(task: TaskItem, timezone: string | null): DisplayTask 
   };
 }
 
-function itemTime(item: TimelineItem, timezone: string | null): string | undefined {
-  if (item.span.kind === "all_day") {
-    const endDate = previousCalendarDate(item.span.end_date_exclusive);
-    const start = formattedDate(item.span.start_date);
-    const range = item.span.start_date === endDate ? start : `${start}–${formattedDate(endDate)}`;
+function spanTime(span: EventSpan, timezone: string | null): string {
+  if (span.kind === "all_day") {
+    const endDate = previousCalendarDate(span.end_date_exclusive);
+    const start = formattedDate(span.start_date);
+    const range = span.start_date === endDate ? start : `${start}–${formattedDate(endDate)}`;
     return `${copy.timeline.allDay}: ${range}`;
   }
-  return `${formattedInstant(item.span.start_at, timezone)}–${formattedInstant(item.span.end_at, timezone)}`;
+  if (!timezone) return `${span.start_at}–${span.end_at}`;
+  const start = new Date(span.start_at);
+  const end = new Date(span.end_at);
+  const sameDay = new Intl.DateTimeFormat("en-CA", {
+    year: "numeric", month: "2-digit", day: "2-digit", timeZone: timezone,
+  }).format(start) === new Intl.DateTimeFormat("en-CA", {
+    year: "numeric", month: "2-digit", day: "2-digit", timeZone: timezone,
+  }).format(end);
+  const startTime = new Intl.DateTimeFormat("pl-PL", {
+    timeStyle: "short", timeZone: timezone,
+  }).format(start);
+  const endTime = new Intl.DateTimeFormat("pl-PL", {
+    timeStyle: "short", timeZone: timezone,
+  }).format(end);
+  return sameDay
+    ? `${startTime}–${endTime}`
+    : `${formattedInstant(span.start_at, timezone)}–${formattedInstant(span.end_at, timezone)}`;
+}
+
+function spanTimeStatus(span: EventSpan, timezone: string | null, now: Date): CalendarAgendaDisplayItem["timeStatus"] {
+  if (span.kind === "all_day") {
+    if (!timezone) return "all_day";
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      year: "numeric", month: "2-digit", day: "2-digit", timeZone: timezone,
+    }).formatToParts(now);
+    const part = (kind: string) => parts.find((item) => item.type === kind)?.value ?? "";
+    const today = `${part("year")}-${part("month")}-${part("day")}`;
+    if (span.end_date_exclusive <= today) return "past";
+    if (span.start_date > today) return "upcoming";
+    return "all_day";
+  }
+  const start = Date.parse(span.start_at);
+  const end = Date.parse(span.end_at);
+  if (end <= now.getTime()) return "past";
+  if (start > now.getTime()) return "upcoming";
+  return "current";
+}
+
+function agendaTimeStatus(
+  item: CalendarAgendaItem,
+  timezone: string | null,
+  now: Date,
+): CalendarAgendaDisplayItem["timeStatus"] {
+  const statuses = (item.span ? [item.span] : item.variants.map((variant) => variant.span))
+    .map((span) => spanTimeStatus(span, timezone, now));
+  if (statuses.includes("current")) return "current";
+  if (statuses.includes("upcoming")) return "upcoming";
+  if (statuses.includes("all_day")) return "all_day";
+  return "past";
+}
+
+function agendaTime(
+  span: EventSpan | null,
+  variants: CalendarEventVariant[],
+  timezone: string | null,
+): string {
+  if (span) return spanTime(span, timezone);
+  const times = [...new Set(variants.map((variant) =>
+    `${variant.calendar_name}: ${spanTime(variant.span, timezone)}`,
+  ))];
+  return `${copy.timeline.disagreementTime} ${times.join(" · ")}`;
+}
+
+function agendaItemPresentation(
+  item: CalendarAgendaItem,
+  timezone: string | null,
+  now: Date,
+): CalendarAgendaDisplayItem {
+  return {
+    id: item.id,
+    title: displayText(item.title, copy.itemFallback.eventTitle),
+    time: agendaTime(item.span, item.variants, timezone),
+    timeStatus: agendaTimeStatus(item, timezone, now),
+    calendarNames: item.calendar_names,
+    category: item.category,
+    participation: item.participation,
+    availability: item.availability,
+    linkedBlocks: item.linked_blocks.map((block) => ({
+      groupId: block.group_id,
+      title: displayText(block.title, copy.itemFallback.eventTitle),
+      calendarNames: block.calendar_names,
+      time: agendaTime(null, block.variants, timezone),
+      origin: block.origin,
+      warnings: block.warnings,
+    })),
+    warnings: item.warnings,
+    relationshipReview: item.relationship_review,
+  };
+}
+
+function agendaPresentation(data: AgendaData, timezone: string | null): AgendaDisplay {
+  const now = new Date();
+  return {
+    main: data.main.map((item) => agendaItemPresentation(item, timezone, now)),
+    context: data.context.map((item) => agendaItemPresentation(item, timezone, now)),
+    optional: data.optional.map((item) => agendaItemPresentation(item, timezone, now)),
+    excluded: data.excluded.map((item) => agendaItemPresentation(item, timezone, now)),
+    conflicts: data.conflicts,
+    eventCount: data.event_count,
+    contextualCount: data.contextual_count,
+    optionalCount: data.optional_count,
+    excludedCount: data.excluded_count,
+    countUncertain: data.count_uncertain,
+    countExplanation: data.count_explanation,
+  };
 }
 
 export function toBriefPresentation(brief: DailyBriefResponse): BriefPresentation {
-  const calendarItems = brief.timeline.data.map((item) => ({
-    id: item.id,
-    title: displayText(item.title, copy.itemFallback.eventTitle),
-    detail: item.calendar_name ?? "",
-    time: itemTime(item, brief.timezone),
-    label: copy.eventStatus[item.status],
-    sourceLabel: sourceLabel(item.source),
-    badges: [],
-  }));
   const taskGroups: DisplayTaskData = {
     today: brief.tasks.data.today.map((task) => taskPresentation(task, brief.timezone)),
     optional: brief.tasks.data.optional.map((task) => taskPresentation(task, brief.timezone)),
@@ -743,13 +1152,15 @@ export function toBriefPresentation(brief: DailyBriefResponse): BriefPresentatio
       reasonCode: brief.summary.reason_code,
     },
     metrics: [
-      { id: "meetings", ...brief.metrics.meetings },
+      { id: "events", ...brief.metrics.events },
+      { id: "context_events", ...brief.metrics.context_events },
+      { id: "optional_events", ...brief.metrics.optional_events },
       { id: "tasks", ...brief.metrics.tasks },
       { id: "important_messages", ...brief.metrics.important_messages },
       { id: "alerts", ...brief.metrics.alerts },
     ],
     timeline: {
-      data: calendarItems,
+      data: agendaPresentation(brief.timeline.data, brief.timezone),
       availability: brief.timeline.availability,
       stale: brief.timeline.stale,
       reasonCode: brief.timeline.reason_code,
@@ -806,12 +1217,26 @@ export function emptyBriefPresentation(): BriefPresentation {
     activeTaskProjectIds: [],
     summary: unavailable({ narrative: null }),
     metrics: [
-      { id: "meetings", value: null, availability: null, stale: false },
+      { id: "events", value: null, availability: null, stale: false },
+      { id: "context_events", value: null, availability: null, stale: false },
+      { id: "optional_events", value: null, availability: null, stale: false },
       { id: "tasks", value: null, availability: null, stale: false },
       { id: "important_messages", value: null, availability: null, stale: false },
       { id: "alerts", value: null, availability: null, stale: false },
     ],
-    timeline: unavailable([]),
+    timeline: unavailable({
+      main: [],
+      context: [],
+      optional: [],
+      excluded: [],
+      conflicts: [],
+      eventCount: 0,
+      contextualCount: 0,
+      optionalCount: 0,
+      excludedCount: 0,
+      countUncertain: false,
+      countExplanation: null,
+    }),
     tasks: unavailable({ today: [], optional: [], future: [], pendingRules: [] }),
     attention: unavailable([]),
     messages: unavailable([]),

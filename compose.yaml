@@ -8,6 +8,8 @@ services:
       COS_KEY_HANDOFF_PATH: /run/cos-key/unlock.key
       COS_PUBLIC_ORIGIN: "${COS_PUBLIC_ORIGIN:-http://127.0.0.1:${FRONTEND_PORT:-8080}}"
       COS_TASKNOTES_RUNTIME: docker
+      COS_CALENDAR_DATA_ENABLED: ${COS_CALENDAR_DATA_ENABLED:-false}
+      COS_CALENDAR_BACKUP_READY: ${COS_CALENDAR_BACKUP_READY:-false}
     volumes:
       - cos_data:/data
       - cos_credentials:/var/lib/cos-secrets

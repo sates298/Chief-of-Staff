@@ -19,6 +19,8 @@ import type {
   TaskGroup,
   TaskDetailResponse,
 } from "./brief";
+import { CalendarAgenda } from "./CalendarAgenda";
+import { CalendarSettings } from "./CalendarSettings";
 import { sample } from "./sample";
 import { IntegrationsView } from "./integrations";
 import { TaskNotesSettings } from "./tasknotes";
@@ -80,10 +82,12 @@ type SectionCopy = {
 
 const emptyBrief = emptyBriefPresentation();
 const metricIndexes: Record<MetricView["id"], number> = {
-  meetings: 0,
-  tasks: 1,
-  important_messages: 2,
-  alerts: 3,
+  events: 0,
+  context_events: 1,
+  optional_events: 2,
+  tasks: 3,
+  important_messages: 4,
+  alerts: 5,
 };
 const availabilityLabels: Record<Availability, string> = {
   not_configured: copy.availability.not_configured,
@@ -137,6 +141,7 @@ function useProjectColorSlots(
 
 function App() {
   const integrationsRoute = window.location.pathname === "/integrations";
+  const calendarSettingsRoute = window.location.pathname === "/calendar-settings";
   const [demo, setDemo] = useState(
     () => new URLSearchParams(window.location.search).get("demo") === "1",
   );
@@ -205,7 +210,7 @@ function App() {
   }, [healthAttempt]);
 
   useEffect(() => {
-    if (demo || integrationsRoute) return;
+    if (demo || integrationsRoute || calendarSettingsRoute) return;
     let active = true;
     let inFlight = false;
     let timer: number | undefined;
@@ -229,6 +234,7 @@ function App() {
         const response = await fetch("/api/daily-brief", {
           signal: currentController.signal,
           cache: "no-store",
+          headers: { "X-CoS-Request": "daily-brief" },
         });
         if (!response.ok) throw new Error("Daily Brief request failed");
         const payload: unknown = await response.json();
@@ -260,7 +266,13 @@ function App() {
       document.removeEventListener("visibilitychange", refreshOnReturn);
       controller?.abort();
     };
-  }, [demo, integrationsRoute, briefAttempt]);
+  }, [demo, integrationsRoute, calendarSettingsRoute, briefAttempt]);
+
+  useEffect(() => {
+    if (demo || integrationsRoute || calendarSettingsRoute) return;
+    const interval = window.setInterval(() => setBriefAttempt((value) => value + 1), 30_000);
+    return () => window.clearInterval(interval);
+  }, [demo, integrationsRoute, calendarSettingsRoute]);
 
   const brief = demo ? sample : apiBrief ?? emptyBrief;
   const request = demo || apiBrief !== null ? "ready" : briefRequest;
@@ -301,12 +313,20 @@ function App() {
         <div className="nav-label">{copy.navigation}</div>
         <nav aria-label={copy.navigation}>
           <a
-            className={`nav-link ${integrationsRoute ? "" : "current"}`}
+            className={`nav-link ${integrationsRoute || calendarSettingsRoute ? "" : "current"}`}
             href="/"
-            aria-current={integrationsRoute ? undefined : "page"}
+            aria-current={!integrationsRoute && !calendarSettingsRoute ? "page" : undefined}
           >
             <Icon name="grid" size={18} />
             <span>{copy.title}</span>
+          </a>
+          <a
+            className={`nav-link ${calendarSettingsRoute ? "current" : ""}`}
+            href="/calendar-settings"
+            aria-current={calendarSettingsRoute ? "page" : undefined}
+          >
+            <Icon name="calendar" size={18} />
+            <span>{copy.calendarSettings.title}</span>
           </a>
           <a
             className={`nav-link ${integrationsRoute ? "current" : ""}`}
@@ -343,9 +363,9 @@ function App() {
       </aside>
       <main id="top" className="main">
         <header className="topbar">
-          <span>{integrationsRoute ? copy.integrations.title : `${copy.title}${brief.date ? ` · ${brief.date}` : ""}`}</span>
+          <span>{integrationsRoute ? copy.integrations.title : calendarSettingsRoute ? copy.calendarSettings.title : `${copy.title}${brief.date ? ` · ${brief.date}` : ""}`}</span>
           <div className="topbar-actions">
-            {!integrationsRoute && (
+            {!integrationsRoute && !calendarSettingsRoute && (
               <button className="demo-toggle" type="button" onClick={toggleDemo}>
                 {demo ? copy.demo.back : copy.demo.show}
               </button>
@@ -373,6 +393,8 @@ function App() {
               <IntegrationsView />
             </div>
           </div>
+        ) : calendarSettingsRoute ? (
+          <div className="content"><CalendarSettings onChanged={retryBrief} /></div>
         ) : (
           <div className="content">
           {demo && <div className="demo-banner" role="status">{copy.demo.banner}</div>}
@@ -427,7 +449,7 @@ function App() {
                   <article className="metric card" key={metric.id}>
                     <div className={`metric-icon tone-${metricIndexes[metric.id]}`}>
                       <Icon
-                        name={(["calendar", "target", "mail", "alert"] as const)[metricIndexes[metric.id]]}
+                        name={(["calendar", "calendar", "calendar", "target", "mail", "alert"] as const)[metricIndexes[metric.id]]}
                         size={19}
                       />
                     </div>
@@ -453,14 +475,12 @@ function App() {
             </div>
           </section>
           <div className="section-grid">
-            <BriefSection
-              id="plan"
-              icon="calendar"
-              content={copy.timeline}
+            <CalendarAgenda
               section={brief.timeline}
+              timezone={brief.timezone}
               request={request}
-              items={brief.timeline.data}
-              projects={brief.projects}
+              onChanged={retryBrief}
+              interactive={!demo}
             />
             <TasksSection
               key={demo ? "demo" : "live"}
@@ -596,7 +616,7 @@ function BriefSection({
   id: string;
   icon: IconName;
   content: SectionCopy;
-  section: BriefPresentation["timeline"];
+  section: Pick<BriefPresentation["timeline"], "availability" | "stale" | "reasonCode">;
   request: RequestState;
   items: BriefItem[];
   projects: Project[];

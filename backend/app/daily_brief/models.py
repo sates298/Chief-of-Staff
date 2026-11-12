@@ -5,8 +5,14 @@ from enum import Enum
 from typing import Generic, TypeVar
 
 from pydantic import AwareDatetime, ConfigDict, Field
-
-from app.domain.calendars import EventStatus, EventSpan
+from app.domain.calendars import EventSpan, EventStatus, ParticipationResponse
+from app.domain.calendar_decisions import (
+    CalendarCatalogItem,
+    CalendarRelationshipDecision,
+    CalendarRuleSettings,
+    CalendarSourceSelection,
+    RelevanceChoice,
+)
 from app.domain.common import Availability, SourceRef, SourceState, StrictModel, TemporalValue
 from app.domain.emails import EmailAddress
 from app.domain.projects import Project
@@ -81,16 +87,121 @@ class TaskSectionData(StrictModel):
     pending_rules: list[TaskItem]
 
 
-class TimelineItem(StrictModel):
+class CalendarEventVariant(StrictModel):
     id: str
-    source: SourceRef
     calendar_id: str
-    calendar_name: str | None = None
+    calendar_name: str
     title: str | None = None
     span: EventSpan
     status: EventStatus
     busy: bool | None = None
+    participation: ParticipationResponse | None = None
+    description: str | None = None
+    location: str | None = None
+    join_url: str | None = None
+    source_url: str | None = None
+    series_id: str | None = None
+    original_start: TemporalValue | None = None
 
+
+class CalendarBlockLink(StrictModel):
+    group_id: str
+    title: str | None = None
+    calendar_names: list[str]
+    variants: list[CalendarEventVariant]
+    origin: str
+    warnings: list[str] = Field(default_factory=list)
+
+
+class AgendaItem(StrictModel):
+    id: str
+    title: str | None = None
+    span: EventSpan | None = None
+    calendar_names: list[str]
+    variants: list[CalendarEventVariant]
+    category: str
+    participation: str
+    availability: bool | None
+    relevance: RelevanceChoice | None = None
+    linked_blocks: list[CalendarBlockLink] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    relationship_review: bool = False
+    is_block: bool
+
+
+class CalendarConflict(StrictModel):
+    id: str
+    first_group_id: str
+    second_group_id: str
+    certainty: str
+    reason: str
+
+
+class AgendaData(StrictModel):
+    main: list[AgendaItem]
+    context: list[AgendaItem]
+    optional: list[AgendaItem]
+    event_count: int
+    excluded: list[AgendaItem]
+    conflicts: list[CalendarConflict]
+    contextual_count: int
+    optional_count: int
+    excluded_count: int
+    count_uncertain: bool
+    count_explanation: str | None = None
+
+
+class CalendarEventDetail(StrictModel):
+    item: AgendaItem
+    source_variants: list[CalendarEventVariant]
+    relationship_candidates: list[AgendaItem]
+    relationship_decisions: list[CalendarRelationshipDecision]
+    source_states: list[SourceState]
+    series_available: bool
+
+
+class CalendarAccountSummary(StrictModel):
+    id: str
+    display_name: str
+    authorization_status: str
+    credential_status: str
+    capabilities: list[str]
+    last_error_code: str | None = None
+
+
+class CalendarSettingsView(StrictModel):
+    csrf_token: str
+    source_gate_errors: list[str]
+    accounts: list[CalendarAccountSummary]
+    catalogs: list[CalendarCatalogItem]
+    source_states: list[SourceState]
+    selections: list[CalendarSourceSelection]
+    rules: CalendarRuleSettings
+
+
+class Metrics(StrictModel):
+    events: Metric
+    context_events: Metric
+    optional_events: Metric
+    tasks: Metric
+    important_messages: Metric
+    alerts: Metric
+
+
+class DailyBrief(StrictModel):
+    date: date | None
+    timezone: str | None
+    assembled_at: AwareDatetime
+    sources: list[SourceState]
+    projects: list[Project]
+    active_task_project_ids: list[str]
+    summary: Section[SummaryData]
+    metrics: Metrics
+    timeline: Section[AgendaData]
+    tasks: Section[TaskSectionData]
+    attention: Section[list[AttentionItem]]
+    messages: Section[list[MessageItem]]
+    changes: Section[ChangesData]
 
 class AttentionItem(StrictModel):
     id: str
@@ -119,26 +230,3 @@ class ChangesData(StrictModel):
     baseline_id: str | None = None
     baseline_at: AwareDatetime | None = None
     entries: list[ChangeItem]
-
-
-class Metrics(StrictModel):
-    meetings: Metric
-    tasks: Metric
-    important_messages: Metric
-    alerts: Metric
-
-
-class DailyBrief(StrictModel):
-    date: date | None
-    timezone: str | None
-    assembled_at: AwareDatetime
-    sources: list[SourceState]
-    projects: list[Project]
-    active_task_project_ids: list[str]
-    summary: Section[SummaryData]
-    metrics: Metrics
-    timeline: Section[list[TimelineItem]]
-    tasks: Section[TaskSectionData]
-    attention: Section[list[AttentionItem]]
-    messages: Section[list[MessageItem]]
-    changes: Section[ChangesData]

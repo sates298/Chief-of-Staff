@@ -2,19 +2,15 @@
 
 Planning choices resolved on 2026-11-06: local single-user Docker, SQLite, TaskNotes first, Gmail / Google Workspace first, Google Calendar before iCloud, and AI deferred from initial delivery. Current delivery status is tracked in the roadmap; provider roadmap choices alone do not grant access.
 
-The user confirmed `Europe/Warsaw` as the application timezone on 2026-11-07. Other SH-G01 choices remain open.
+The user confirmed Europe/Warsaw. Calendar uses 7 days back / 30 days ahead, acquisition every 120 seconds and stale after 300 seconds. TaskNotes has an approved seven-day future horizon and one-minute visible-update target; email query bounds remain undecided.
 
-TaskNotes requirements were approved on 2026-11-09. Its configurable read-only implementation and current Brain inbox connection are now exercised, including the separately approved reference-only archive frontmatter boundary. See the [implementation plan](plans/TASK_PLAN.md) and verification report for remaining limits.
+TaskNotes requirements and the selected Brain inbox connection are exercised, including reference-only archive frontmatter. See [TASK_PLAN](plans/TASK_PLAN.md) and [verification](VERIFICATION.md) for limits. The authoritative gates are in [shared contracts](plans/SHARED_CONTRACTS.md#8-open-decision-gates):
 
-The authoritative implementation gates and their blocking milestones are in [shared contracts](plans/SHARED_CONTRACTS.md#8-open-decision-gates):
-
-- Current Brain paths, TaskNotes 4.11.1 settings, recognition, unique task filenames, custom status/priority mappings, dependency completion and non-root read-only mounts are verified. Remaining live checks include actual Obsidian navigation, changed-file visibility, iCloud eviction/permission loss and blocked filesystem reads. No archive bodies, project bodies or unrelated configuration were inspected.
-- Confirm authorized Google accounts/calendars and Gmail labels/query/content scope, consent/credential setup, provider semantics and read-only permissions. iCloud, Reminders and Jira need their own later evidence.
-- Prove TaskNotes cadence/scan bounds and elapsed-time freshness against its approved visibility target; Calendar/email query horizons, sync cadence and freshness remain open.
-- Additional source deadline/recurrence formats need verification; no such values were present in the exercised inbox. Deadlines remain separate from plans. In progress -> Today is approved display policy, not an inferred planned date; unknown mappings cannot become exact counts.
-- Approve calendar inclusion/busy/attendance and duplicate/conflict policies, email relevance/uncertainty rules, and metric semantics.
-- Secrets handling is decided (encrypted token file and macOS Keychain key; see decisions). TaskNotes current-cache privacy/access and private backup/restore are exercised. Credential-key recovery, Calendar/Gmail retention and Workspace admin/employer approval remain separate gates.
-- Decide whether changes since morning should use a non-AI data baseline while AI is deferred; define capture time and relevant changes before claiming this section works.
-- Before later AI work, choose runtime/model, generation policy and permission to transmit selected personal data. No model or orchestration framework is selected.
-- TaskNotes project mapping uses distinct source link-target identities without reading project bodies. Cross-provider mappings and persistent color preferences remain open; names alone must not merge identities.
-- PWA/mobile, broader deployment/authentication and a future UI library remain outside the selected local operational delivery.
+- Current TaskNotes paths, 4.11.1 settings/mappings, unique filenames, dependencies and non-root mounts are verified. Real Obsidian navigation, changed-file timing, iCloud eviction/permissions and blocked reads remain unexercised; additional date/recurrence formats need evidence.
+- Calendar live access requires a user-owned Desktop OAuth client and human consent; Workspace also requires employer/admin permission. iCloud/family access remains deferred.
+- Calendar content gates default off. Verify actual SQLite/volume permissions and private backup/restore destination; backup readiness is an attestation, not an audit. See verification for exercised local mapping/reconciliation/retention/security checks and remaining live limits.
+- TaskNotes cadence must satisfy its approved one-minute target; Calendar horizon/cadence/freshness are approved. Email bounds/content/relevance remain undecided.
+- TaskNotes current-cache privacy and backup have evidence; credential-key recovery, Gmail retention and protected Calendar deployment remain separate gates.
+- Decide morning baseline capture/relevant changes and later AI runtime/data permissions separately. Neither is implemented.
+- TaskNotes project mappings use distinct link-target identity without project-body reads. Cross-provider mappings and persistent color preferences remain open; names never merge identity.
+- PWA/mobile, wider deployment/authentication and future UI libraries remain outside local delivery.
