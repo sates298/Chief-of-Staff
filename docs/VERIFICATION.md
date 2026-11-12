@@ -225,3 +225,25 @@ Task-row project names now use distinct tinted highlights. Priority badges are r
 Supervised smaller-model workers implemented the read model, regression, parser and allocator changes. The frontend worker stalled in an edit preview; its exact coordinator-created terminal was closed with `ptyKilled: true` before the coordinator completed UI integration. No independent review pass is claimed.
 
 Browser tooling encountered detached-session errors during later Chromium emulation/lifecycle attempts. Fresh fixed-width tabs supplied the visual checks; the embedded browser supplied the completed lifecycle checks. No real task, source file, integration setting, credential or Keychain item was modified. The running application remains at <http://127.0.0.1:18081/>.
+
+## Native OAuth form Origin correction — 2026-11-12
+
+The first personal setup exposed `origin_rejected` on the native Google authorization form. An isolated Chromium form probe showed that `Referrer-Policy: no-referrer` produces `Origin: null`, while `same-origin` preserves the exact origin. nginx now applies `same-origin` to UI pages and explicitly retains `no-referrer` on both API locations, including the callback. Backend Origin, Host, CSRF, state and PKCE validation were not relaxed.
+
+| Check | Observed result |
+| --- | --- |
+| Gates | Frontend typecheck/build passed; 89 backend tests passed in a network-disabled disposable container without production volumes or credentials. Google-enabled Compose configuration and deployed `nginx -t` passed. |
+| Deployment | Only the frontend was rebuilt/recreated in `cos-security-review`. The backend remained unlocked with the user-owned Desktop client configured and zero connected accounts. |
+| Actual native form | Chromium clicked the real enabled Connect button. The request sent `Origin: http://127.0.0.1:19180` and received HTTP 303 toward `accounts.google.com`, with S256 PKCE and the canonical callback. Outbound Google navigation was deliberately aborted before contacting Google. |
+| Effective response policies | The UI returned `same-origin`; management status and callback responses returned only `no-referrer` policy values. An invalid-state callback redirected to a clean result URL without its code/state canaries. |
+| Fail-closed behavior | Missing, `null`, and hostile origins still returned HTTP 403 `origin_rejected`; canonical Origin with invalid CSRF returned HTTP 403 `csrf_rejected`. |
+| UI | Light desktop and dark 390px layouts were inspected visually. Narrow viewport and scroll widths were both 390; Connect stayed enabled and browser error inspection was empty. |
+| Logs | Actual authorization POST logged HTTP 303; deliberate Origin/CSRF rejection probes logged HTTP 403. No traceback or callback code/state canaries appeared in the inspected service logs. |
+
+This verifies authorization initiation, not Google's acceptance or the live credential lifecycle. Human consent, token exchange, refresh and revocation remain unverified; Calendar acquisition remains out of scope. Native-browser form submission must remain part of header-change verification: API tests with explicit Origin headers alone miss this failure.
+
+### Merge integration with develop
+
+The existing `develop` entrypoint location independently set `no-referrer`; integration changed that override to `same-origin` while retaining `Cache-Control: no-cache, must-revalidate`. Both branches' additive verification histories were preserved.
+
+Merged-code checks passed: 121 backend tests in a network-disabled container with read-only code/test mounts and no production volumes, frontend typecheck/build, both existing project-color regressions, Docker frontend build and configured Compose validation. An isolated nginx container returned `same-origin` plus the existing cache policy for `/index.html` and `/integrations`, and `no-referrer` for API health. A native browser form in the real served entrypoint emitted the exact local Origin; its POST was aborted before the backend. Startup/request logs showed successful startup and HTTP 200 reads. Existing user stacks, source settings, credentials and Keychain were not changed by these merge checks.
