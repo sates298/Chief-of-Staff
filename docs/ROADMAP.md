@@ -1,8 +1,8 @@
 # Roadmap
 
-Updated: 2026-11-09. Planned remaining implementation order, not a complete feature changelog. The source-free Daily Brief and local Google account-authorization base are implemented. The selected Brain TaskNotes inbox is connected read-only with verified TaskNotes 4.11.1 mappings, narrowly approved archive dependency frontmatter, persistence, details, backup and actual UI. Live changed-file timing, iCloud failure modes and additional source formats remain open. Calendar/Gmail data acquisition, cross-provider task workspace, personal planning, manual actions, Busy-block automation and AI remain future work.
+Updated: 2026-11-12. The source-free Daily Brief, local Google authorization and connected read-only TaskNotes slice are implemented. The selected Brain inbox has verified TaskNotes 4.11.1 mappings, reference-only archive frontmatter, cache/details/backup and actual UI evidence. Real changed-file timing, iCloud failures and additional formats remain open. The Google Calendar MVP is implemented with default-off content gates; live access requires operator-verified storage/backup and user credentials/consent. Gmail, full cross-domain BRIEF-04, later writes and AI remain future work.
 
-TaskNotes implementation work in section 2 is delivered. Authorized discovery verified the current 19-task inbox and two referenced archived blockers without reading archive bodies, project bodies or unrelated configuration. Remaining unchecked items are verification gaps, not a claim that the current source is disconnected.
+TaskNotes section 2 is delivered. Authorized discovery verified the 19-task inbox and two archived blockers without reading archive bodies, project bodies or unrelated configuration. Remaining unchecked items are verification gaps, not disconnected-source claims.
 
 Initial delivery remains read-only and must satisfy the [shared contracts and decision gates](plans/SHARED_CONTRACTS.md). Later actions are product direction, not approval for live writes: revise the relevant contracts, permissions and acceptance criteria before implementation. AI must remain unable to execute mutations.
 
@@ -10,10 +10,11 @@ Initial delivery remains read-only and must satisfy the [shared contracts and de
 
 - **Google credential-security gate — approved and implemented for local account authorization; coordinator verification pending.** See [accepted credential decision](DECISIONS.md#2026-11-07-credential-storage-and-google-account-scope-accepted-implemented-coordinator-verification-pending). It does not approve provider data acquisition.
 - **Key recovery/backup remains deferred.** Permanent key loss requires confirmed reset, account reconnection and manual revocation of old Google grants.
-- [ ] Extend typed adapter settings and explicit selection to Calendar/email; TaskNotes source selection is implemented and configured. Google authorization metadata alone is not a selected Calendar source.
-- [ ] Implement and prove TaskNotes' approved one-minute visibility target, freshness behavior and seven-day upcoming horizon; Calendar/email acquisition bounds remain open. Keep Europe/Warsaw.
-- [x] Implement TaskNotes metadata/body cache and verified-deletion policy; prove read-only access and privacy for the selected source. Calendar/Gmail content/retention still require separate approval.
-- [x] Implement and exercise manual SQLite backup/restore before importing personal task data. Backups persist until user deletion; scheduled backups and credential-key recovery remain outside this slice.
+- [x] Implement typed TaskNotes and Calendar selection; Google authorization alone does not establish a ready Calendar source.
+- [ ] Prove TaskNotes' approved one-minute visibility target and real failure behavior; its seven-day upcoming policy is implemented. Email acquisition bounds remain open; keep Europe/Warsaw.
+- [x] Implement TaskNotes metadata/body cache and verified-deletion policy, with selected-source privacy/access evidence and manual SQLite backup/restore.
+- [x] Implement Calendar query bounds (7 days back/30 ahead), 120-second acquisition and 300-second staleness, bounded retention and default-off storage/backup gates.
+- [ ] Complete integrated acquisition/storage/restore/source-lifecycle verification and authorized live Calendar acceptance. Operator evidence for the actual volume/backup destination, human consent and applicable employer permission remain required.
 
 ## 2. TaskNotes: first connected vertical slice
 
@@ -25,12 +26,12 @@ Initial delivery remains read-only and must satisfy the [shared contracts and de
 
 ## 3. Google Calendar
 
-- [ ] Verify read-only Calendar authorization, source semantics and selected-calendar behavior for one Google account. Existing Google account authorization alone does not satisfy this milestone.
-- [ ] Implement the Google Calendar adapter with canonical occurrence identity, recurrence exceptions, cancellations and faithful time/date mappings.
-- [ ] Complete transactional source reconciliation and checkpoints without treating incomplete reads or changed windows as deletions.
-- [ ] Add bounded, lifecycle-managed scheduled acquisition independently of Daily Brief reads and future AI generation.
-- [ ] Display real persisted events in normal Daily Brief mode with accurate coverage, freshness and recoverable source failures.
-- [ ] Expand acquisition to selected calendars across user-approved Google accounts; company Workspace accounts require employer permission and Workspace admin-policy approval.
+- [x] Implemented a real read-only Google Calendar API adapter and discovery path; independent verification and authorized live access are still pending.
+- [x] Implemented canonical occurrence identities, recurrence exceptions, cancellation handling and all-day/timed mappings; verify against live data only after the privacy/access gates pass.
+- [x] Implemented per-calendar atomic complete reconciliation, bounded pagination/retries, isolated failure state and lifecycle-managed in-process scheduling.
+- [x] Implemented normal-mode persisted agenda/detail/settings APIs and UI with freshness, coverage, local corrections and no provider writes.
+- [x] Implemented selection and isolation across connected Google accounts/calendars. Company Workspace data still requires employer permission and Workspace admin-policy approval.
+- [ ] Complete independent verification, then perform authorized live read and record persisted/API/UI evidence; no account or provider data was accessed during implementation.
 
 ## 4. Gmail
 
@@ -40,7 +41,7 @@ Initial delivery remains read-only and must satisfy the [shared contracts and de
 
 ## 5. Connected operational Daily Brief
 
-- [ ] Approve and implement meeting inclusion, busy/participation handling, cross-account equivalence and factual conflict rules.
+- [x] Implemented calendar inclusion, participation/availability, cross-account verified copy grouping, reservation relationships, deterministic Busy containment, conflicts, counts and uncertainty. Independent behavior and consumer verification is pending.
 - [ ] Configure explicit source-to-CoS-project mappings and persistent display preferences without merging projects by name.
 - [ ] Verify TaskNotes, Gmail and Google Calendar together through acquisition, SQLite, API and UI, including restart and isolated failures.
 

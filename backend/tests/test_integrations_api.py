@@ -16,8 +16,22 @@ from app.config import AppConfig
 from app.domain.common import SourcePhase, SourceRef, SourceState, entity_id
 from app.domain.accounts import GoogleAuthorization, SourceAccount
 from app.domain.tasks import Task, TaskStatus
+from app.domain.calendar_decisions import (
+    CalendarSourceSelection,
+    DecisionScope,
+    RelationshipKind,
+)
+from app.domain.calendars import (
+    Calendar,
+    CalendarEvent,
+    EventStatus,
+    ParticipationResponse,
+    TimedSpan,
+)
+from app.domain.common import InstantValue
 from app.integrations.google_auth import GOOGLE_SCOPES
 from app.main import create_app
+from app.persistence.calendars import CalendarPersistence
 from app.security.google_accounts import MAX_BROWSER_SESSIONS
 from app.security.key_handoff import receive_key
 
@@ -122,9 +136,136 @@ class IntegrationAPITests(unittest.TestCase):
         cookie = headers["set-cookie"].split(";", 1)[0]
         return cookie, data["csrf_token"]
 
+    def seed_calendar(self):
+        now = datetime(2026, 11, 7, 9, tzinfo=UTC)
+        account_id = str(uuid.uuid4())
+        account = SourceAccount(
+            id=account_id,
+            provider="google",
+            external_identity=f"google-subject-{account_id}",
+            display_name="Synthetic calendar account",
+            created_at=now,
+        )
+        authorization = GoogleAuthorization(
+            id=str(uuid.uuid4()),
+            account_id=account_id,
+            credential_ref=str(uuid.uuid4()),
+            status="connected",
+            granted_scopes=tuple(GOOGLE_SCOPES),
+        )
+        self.app.state.store.save_google_authorization(account, authorization)
+        source = SourceRef(
+            account_id=account_id,
+            resource_kind="calendar",
+            namespace="google-calendar",
+            external_id="calendar-1",
+        )
+        calendar = Calendar(
+            id=entity_id(source),
+            source=source,
+            name="Synthetic calendar",
+            timezone="Europe/Warsaw",
+        )
+        persistence = CalendarPersistence(self.app.state.store)
+        persistence.save_discovery(account_id, ((calendar, "owner"),), now)
+        persistence.set_selections(
+            account_id,
+            (CalendarSourceSelection(
+                account_id=account_id,
+                calendar_external_id="calendar-1",
+                selected=True,
+                participating=True,
+            ),),
+            now,
+        )
+        original = InstantValue(value=datetime(2026, 11, 7, 9, tzinfo=UTC))
+
+        def make_event(
+            external_id: str,
+            title: str,
+            start: datetime,
+            end: datetime,
+            *,
+            series_id: str | None = None,
+            participation: ParticipationResponse | None = None,
+        ) -> CalendarEvent:
+            event_source = SourceRef(
+                account_id=account_id,
+                resource_kind="calendar_event",
+                namespace=source.external_id,
+                external_id=external_id,
+            )
+            return CalendarEvent(
+                id=entity_id(event_source),
+                source=event_source,
+                calendar_id=calendar.id,
+                title=title,
+                span=TimedSpan(start_at=start, end_at=end),
+                status=EventStatus.CONFIRMED,
+                participation=participation,
+                series_id=series_id,
+                original_start=original if series_id else None,
+            )
+
+        busy = make_event(
+            "busy", "Busy block",
+            datetime(2026, 11, 7, 8, tzinfo=UTC),
+            datetime(2026, 11, 7, 12, tzinfo=UTC),
+            series_id="busy-series",
+        )
+        target = make_event(
+            "target", "Meeting",
+            datetime(2026, 11, 7, 9, tzinfo=UTC),
+            datetime(2026, 11, 7, 10, tzinfo=UTC),
+            series_id="meeting-series",
+            participation=ParticipationResponse.ACCEPTED,
+        )
+        one_off = make_event(
+            "one-off", "One-off",
+            datetime(2026, 11, 7, 13, tzinfo=UTC),
+            datetime(2026, 11, 7, 14, tzinfo=UTC),
+        )
+        self.assertTrue(persistence.reconcile(
+            calendar,
+            (busy, target, one_off),
+            (),
+            datetime(2026, 10, 31, tzinfo=UTC),
+            datetime(2026, 12, 8, tzinfo=UTC),
+            now,
+            persistence.generation(account_id, calendar.id),
+        ))
+        return account_id, calendar, busy, target, one_off
+
+    def calendar_session(self) -> tuple[str, str]:
+        status, headers, body = self.request(
+            "GET",
+            "/api/calendar/settings",
+            headers={"X-CoS-Request": "calendar"},
+        )
+        self.assertEqual(status, 200)
+        cookie = headers["set-cookie"].split(";", 1)[0]
+        return cookie, json.loads(body)["csrf_token"]
+
+    def calendar_mutation_headers(self, cookie: str, token: str) -> dict[str, str]:
+        return {
+            "Host": "127.0.0.1:8080",
+            "Origin": self.config.public_origin,
+            "Cookie": cookie,
+            "X-CoS-Request": "calendar",
+            "X-CSRF-Token": token,
+            "Content-Type": "application/json",
+        }
+
     def test_missing_key_and_client_leave_health_and_source_free_brief_usable(self) -> None:
         health, _, health_body = self.request("GET", "/api/health")
-        brief, _, brief_body = self.request("GET", "/api/daily-brief")
+        brief, brief_headers, brief_body = self.request(
+            "GET",
+            "/api/daily-brief",
+            headers={
+                "Host": "127.0.0.1:8080",
+                "X-CoS-Request": "daily-brief",
+            },
+        )
         integrations, _, integrations_body = self.request(
             "GET",
             "/api/integrations",
@@ -134,13 +275,169 @@ class IntegrationAPITests(unittest.TestCase):
         self.assertEqual(health, 200)
         self.assertEqual(json.loads(health_body), {"status": "ok"})
         self.assertEqual(brief, 200)
+        self.assertEqual(brief_headers["cache-control"], "no-store, private")
+        self.assertEqual(brief_headers["pragma"], "no-cache")
+        self.assertEqual(brief_headers["referrer-policy"], "no-referrer")
+        self.assertEqual(brief_headers["x-content-type-options"], "nosniff")
+        self.assertIn("cos_browser_session=", brief_headers["set-cookie"])
         brief_data = json.loads(brief_body)
         self.assertEqual(brief_data["timeline"]["availability"], "not_configured")
+        self.assertEqual(brief_data["metrics"]["events"], {
+            "value": None,
+            "availability": "not_configured",
+            "stale": False,
+        })
+        self.assertEqual(brief_data["tasks"]["availability"], "not_configured")
         self.assertEqual(integrations, 200)
         integration_data = json.loads(integrations_body)
         self.assertEqual(integration_data["vault_status"], "locked")
         self.assertFalse(integration_data["client_configured"])
         self.assertEqual(integration_data["accounts"], [])
+
+    def test_calendar_relationship_mutation_requires_session_csrf_ids_and_scope(self) -> None:
+        _, _, busy, target, one_off = self.seed_calendar()
+        cookie, token = self.calendar_session()
+        url = "/api/calendar/decisions/relationships"
+        body = {
+            "left_group_id": busy.id,
+            "right_group_id": target.id,
+            "kind": "reserves",
+            "scope": "occurrence",
+            "accepted": True,
+        }
+
+        invalid_session, _, _ = self.request(
+            "POST", url,
+            headers=self.calendar_mutation_headers("cos_browser_session=invalid", token),
+            body=json.dumps(body).encode(),
+        )
+        invalid_csrf, _, _ = self.request(
+            "POST", url,
+            headers=self.calendar_mutation_headers(cookie, "not-the-session-token"),
+            body=json.dumps(body).encode(),
+        )
+        missing_scope, _, _ = self.request(
+            "POST", url,
+            headers=self.calendar_mutation_headers(cookie, token),
+            body=json.dumps({key: value for key, value in body.items() if key != "scope"}).encode(),
+        )
+        invalid_scope, _, _ = self.request(
+            "POST", url,
+            headers=self.calendar_mutation_headers(cookie, token),
+            body=json.dumps({**body, "scope": "whole-calendar"}).encode(),
+        )
+        missing_target, _, missing_target_body = self.request(
+            "POST", url,
+            headers=self.calendar_mutation_headers(cookie, token),
+            body=json.dumps({**body, "left_group_id": "unknown-event"}).encode(),
+        )
+        unavailable_series, _, unavailable_body = self.request(
+            "POST", url,
+            headers=self.calendar_mutation_headers(cookie, token),
+            body=json.dumps({
+                **body,
+                "right_group_id": one_off.id,
+                "scope": "series",
+            }).encode(),
+        )
+
+        self.assertEqual(invalid_session, 403)
+        self.assertEqual(invalid_csrf, 403)
+        self.assertEqual(missing_scope, 422)
+        self.assertEqual(invalid_scope, 422)
+        self.assertEqual(missing_target, 422)
+        self.assertEqual(
+            json.loads(missing_target_body)["error"],
+            "calendar_relationship_target_invalid",
+        )
+        self.assertEqual(unavailable_series, 422)
+        self.assertEqual(
+            json.loads(unavailable_body)["error"],
+            "calendar_series_scope_unavailable",
+        )
+
+
+    def test_series_relationship_scope_persists_and_is_returned_after_detail_reload(self) -> None:
+        _, _, busy, target, _ = self.seed_calendar()
+        cookie, token = self.calendar_session()
+        headers = self.calendar_mutation_headers(cookie, token)
+        detail_headers = {"Host": "127.0.0.1:8080", "X-CoS-Request": "calendar"}
+
+        before, _, before_body = self.request(
+            "GET", f"/api/calendar/events/{target.id}", headers=detail_headers,
+        )
+        saved, _, _ = self.request(
+            "POST",
+            "/api/calendar/decisions/relationships",
+            headers=headers,
+            body=json.dumps({
+                "left_group_id": busy.id,
+                "right_group_id": target.id,
+                "kind": "reserves",
+                "scope": "series",
+                "accepted": True,
+            }).encode(),
+        )
+        snapshot = self.app.state.store.read_snapshot(datetime.now(UTC))
+        after, _, after_body = self.request(
+            "GET", f"/api/calendar/events/{target.id}", headers=detail_headers,
+        )
+
+        self.assertEqual(before, 200)
+        self.assertTrue(json.loads(before_body)["series_available"])
+        self.assertEqual(saved, 200)
+        self.assertTrue(any(
+            decision.left_id == "busy-series"
+            and decision.right_id == "meeting-series"
+            and decision.scope == DecisionScope.SERIES
+            and decision.kind == RelationshipKind.RESERVES
+            for decision in snapshot.calendar_relationships
+        ))
+        self.assertEqual(after, 200)
+        self.assertTrue(any(
+            decision["scope"] == "series"
+            and decision["kind"] == "reserves"
+            and decision["left_id"] == "busy-series"
+            and decision["right_id"] == "meeting-series"
+            for decision in json.loads(after_body)["relationship_decisions"]
+        ))
+
+    def test_calendar_selection_rejects_unknown_source_id(self) -> None:
+        account_id, calendar, _, _, _ = self.seed_calendar()
+        cookie, token = self.calendar_session()
+        headers = self.calendar_mutation_headers(cookie, token)
+        unknown, _, unknown_body = self.request(
+            "POST",
+            "/api/calendar/selections",
+            headers=headers,
+            body=json.dumps({
+                "account_id": account_id,
+                "selections": [{
+                    "account_id": account_id,
+                    "calendar_external_id": "not-discovered",
+                    "selected": True,
+                    "participating": True,
+                }],
+            }).encode(),
+        )
+        valid, _, _ = self.request(
+            "POST",
+            "/api/calendar/selections",
+            headers=headers,
+            body=json.dumps({
+                "account_id": account_id,
+                "selections": [{
+                    "account_id": account_id,
+                    "calendar_external_id": calendar.source.external_id,
+                    "selected": True,
+                    "participating": True,
+                }],
+            }).encode(),
+        )
+
+        self.assertEqual(unknown, 422)
+        self.assertEqual(json.loads(unknown_body)["error"], "calendar_selection_invalid")
+        self.assertEqual(valid, 200)
 
     def test_simple_cross_site_get_cannot_allocate_or_evict_pending_sessions(self) -> None:
         handoff_directory = self.config.key_handoff_path.parent
@@ -448,7 +745,11 @@ class IntegrationAPITests(unittest.TestCase):
         self.assertEqual(detail["task"]["source_priority"], "none")
         self.assertIsNone(detail["task"]["source"]["source_url"])
 
-        brief_status, _, brief_body = self.request("GET", "/api/daily-brief")
+        brief_status, _, brief_body = self.request(
+            "GET",
+            "/api/daily-brief",
+            headers={"X-CoS-Request": "daily-brief"},
+        )
         self.assertEqual(brief_status, 200)
         self.assertNotIn(b"Synthetic private description.", brief_body)
 

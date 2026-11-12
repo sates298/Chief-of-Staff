@@ -1,6 +1,6 @@
 # Shared architecture and contracts
 
-Updated: 2026-11-09. Status: shared implementation contracts, source-free base Daily Brief, local Google account-authorization lifecycle, and connected read-only TaskNotes acquisition/cache/details/backup. The selected Brain inbox is live-verified with installed TaskNotes 4.11.1 mappings and the approved reference-only archive frontmatter exception. Real iCloud failure/change timing and additional source formats remain unverified. Other provider acquisition remains unimplemented. Evidence and limits are recorded in ../VERIFICATION.md.
+Updated: 2026-11-12. Shared contracts, source-free Daily Brief and Google credential lifecycle are implemented alongside the connected read-only TaskNotes slice and gated Google Calendar slice. The selected Brain inbox has verified TaskNotes 4.11.1 mappings and reference-only archive frontmatter access; real iCloud failure/change timing and additional formats remain unverified. Calendar discovery/acquisition, selection/sync, agenda/detail/settings, retention and backup are implemented; live access still requires operator storage/backup evidence and human consent. See ../VERIFICATION.md for historical and current evidence.
 
 This is the common contract for [email](EMAIL_PLAN.md), [tasks](TASK_PLAN.md), [calendars](CALENDAR_PLAN.md), and [Daily Brief](DAILY_BRIEF_PLAN.md). Read it before implementing any milestone. Domain plans use the same sections and milestone format: objective, scope, dependencies, acceptance, and verification. Technical details below are proposed implementation contracts unless identified as user-confirmed; unresolved choices are explicit gates, never assumed provider behavior.
 
@@ -21,7 +21,7 @@ User-confirmed direction:
 - TaskNotes is the first connected provider slice, ahead of Calendar acquisition. Its approved access is one configurable read-only task directory, not a whole-vault mount or Obsidian API. A separately approved exception reads only bounded status frontmatter for specific archived dependency targets within an explicit root/prefix; archive bodies, indexing and archived entity import remain forbidden. Follow the [TaskNotes MVP plan](TASK_PLAN.md) for requirements, source-evidence gates and implementation order. Gmail / Google Workspace is the first email integration. Google Calendar, including the two configured Google accounts when authorized, precedes iCloud.
 - AI is deferred from initial delivery. No generated narrative, classification, or suggestions are fabricated. Initial operational delivery is not completion of the full AI-powered product vision.
 
-Implemented code provides canonical domains, typed SQLite tables/migrations and consistent snapshots, independent process health, `GET /api/daily-brief`, and a local Google account-authorization lifecycle with encrypted refresh-token files. By default the database and UI remain source-free; an explicitly configured TaskNotes reader can persist mapped inbox task metadata/bodies and source state, with an optional reference-only archive frontmatter resolver, without Google credentials. Task detail and integration endpoints return persisted local state only. No Calendar/Gmail adapter or data acquisition, classification rules, baseline or AI are implemented. OAuth does not select or ready a Calendar source. The historical [scaffold plan](../SCAFFOLD_PLAN.md) describes the earlier UI/health-only scope. See [verification](../VERIFICATION.md) for exercised evidence rather than treating every roadmap milestone as complete.
+Implemented code provides typed canonical domains, SQLite migrations/consistent snapshots, independent health and Daily Brief API/UI. An explicitly configured TaskNotes reader persists selected inbox metadata/own bodies and optionally resolves archived dependency frontmatter only. Calendar adds a default-off gated read-only Google adapter, explicit selections, isolated sync/freshness, deterministic relationship/relevance rules and cached agenda/detail/settings APIs. OAuth does not select or ready Calendar sources. Gmail, the morning baseline and AI remain unimplemented. The historical [scaffold plan](../SCAFFOLD_PLAN.md) records the earlier UI-only scope; see [verification](../VERIFICATION.md) for exercised evidence.
 
 ## 2. Shared architecture and file ownership
 
@@ -38,28 +38,32 @@ backend/app/
     common.py                     # SourceRef, temporal value types
     projects.py                   # Project, explicit source-to-project mappings
     tasks.py
-    calendars.py
+    calendars.py                   # Provider-independent calendar and event data
+    calendar_decisions.py           # Local rule/relevance/relationship contracts
+    calendar_agenda.py              # Canonical grouping and conflict rules
     emails.py
   security/                       # Encrypted credential files and key handoff/lifecycle
   integrations/
     google_auth.py                # Google-specific OAuth/OIDC lifecycle
-    contracts.py                  # Future category-specific read contracts
-    tasknotes/                    # Configurable read-only adapter; live source evidence remains gated by TASK-G01/G02
-    google_calendar/              # Calendar data adapter, not Google account OAuth
+    contracts.py                  # Read-only category-specific provider contracts
+    tasknotes/                    # Configurable read-only TaskNotes acquisition
+    google_calendar/              # Google Calendar data adapter, separate from OAuth
     gmail/
     apple_reminders/              # Later approved milestones
-    icloud_calendar/
+    icloud_calendar/              # Later provider reuses canonical calendar contracts
     jira/
   persistence/                    # SQLite schema, migrations, read/write queries
   sync/                           # Scheduling, reconciliation, per-source state
+    calendar_sync.py                # Lifecycle-managed Google Calendar acquisition
   daily_brief/
     models.py                     # Presentation read model, not canonical entities
     service.py                    # Snapshot composition and deterministic rules
   api/
     health.py
     daily_brief.py
-    integrations.py               # Google account management and persisted TaskNotes source status/configuration
-    tasks.py                      # Persisted read-only task-detail endpoint
+    integrations.py               # Google account and TaskNotes configuration/status
+    tasks.py                      # Persisted read-only task details
+    calendar.py                   # Cached Calendar details and local settings/decisions
 ```
 
 Dependency direction: adapters normalize into domain models; sync coordinates adapters and persistence; Daily Brief queries canonical snapshots and produces a read model; API exposes that read model. Domain code imports none of these outer layers. The UI never consumes raw provider payloads.
@@ -94,11 +98,11 @@ An account can support calendar and email adapters without duplicating account i
 
 ## 5. Shared source and read contracts
 
-Provider work exposes category-specific read operations and explicit bounded acquisition/coverage results. Final transport signatures, pagination, cursor types and provider exceptions are fixed with the first verified adapter, not guessed in this plan. Add TaskProvider, CalendarProvider or EmailProvider protocols only when concrete consumers need them; no empty registry/framework for one adapter. Collection discovery is required only where a provider exposes meaningful selectable collections.
+Provider work exposes category-specific read operations and bounded acquisition/coverage results. The implemented CalendarProvider and Google REST adapter support readable-calendar discovery and normalized occurrence acquisition with cancellation evidence and complete/incomplete results. Calls bound pagination, retries, response size, events and time; no attendee lists or raw payloads are retained. TaskNotes has its concrete read-only directory adapter. Add other provider protocols only when consumers require verified contracts; no empty registry/framework.
 
-Domain reads use a shared DomainSnapshot<T> shape: items, source_states, availability, and snapshot_at. Daily Brief obtains all domain reads from one consistent SQLite read transaction and uses one captured clock value. The first empty-state milestone can construct genuine not_configured snapshots without implementing fake repositories or providers.
+Domain reads use a shared snapshot shape: items, source_states, availability, and snapshot_at. Daily Brief obtains the domain reads from one consistent SQLite read transaction and uses one captured clock value. Calendar agenda and detail endpoints consume that cached snapshot; neither starts provider acquisition.
 
-SourceState is scoped to a connection, domain capability, and selected collection/query scope; calendar success does not imply Gmail success even for the same account. Proposed fields: connection_id, account_id, scope, phase, last_attempt_at, last_success_at, covered_window when applicable, stale, and safe error_code. Phases: pending, ready, error, disabled. First success establishes last_success_at; a failed attempt never advances it. Staleness is derived using approved freshness settings, not an invented universal interval.
+SourceState is scoped to a connection, domain capability, and selected collection/query scope; calendar success does not imply Gmail success for the same account. Calendar freshness is derived against 300 seconds; acquisition is requested every 120 seconds. Failed attempts do not advance last_success_at or completed coverage.
 
 Domain availability uses the same values everywhere:
 
@@ -119,16 +123,14 @@ Shared Metric contract: value: nonnegative integer or null; availability: the do
 
 ## 6. Configuration, SQLite, and synchronization
 
-- Use typed per-adapter configuration, selected source IDs, explicit project mappings, and bounded sync/freshness settings. TaskNotes archive metadata access is opt-in: `dependency_archive_root` (absolute host path) and `dependency_archive_prefix` (vault-relative prefix) are paired settings; Docker additionally requires `TASKNOTES_ARCHIVE_HOST_PATH` to match and `COS_TASKNOTES_MOUNTED_ARCHIVE_HOST_PATH` for a fixed read-only `/archive` mount. The base and task-only stacks remain archive-free. Google refresh tokens are stored only in the approved encrypted file store and referenced by opaque ID; tokens never enter SQLite, environment values or logs. Provider content retention/persistence remains gated by SH-G02-DATA.
-- One persistent SQLite database on a Docker volume, schema migrations, source-key uniqueness, per-domain records, project mappings, and per-scope sync state. Do not build a generic document database or repository framework.
-- Persist source changes and the successful checkpoint in one transaction only after the corresponding declared scope is reconciled. A failed or incomplete listing must not delete unseen records or advance its completed checkpoint. Record attempt/failure metadata independently without marking partial acquisition complete.
-- Missing items are not automatically deleted. Use explicit provider tombstones or a verified complete reconciliation for the selected scope. Changing a date window/source filter is not evidence of deletion. Deselecting a source hides it from queries without claiming a provider-side deletion.
-- One lifecycle-managed in-process scheduler in a single API process is the initial proposal; SQLite/scheduler operation does not support multiple API workers without a revised design. No Redis/Celery requirement. Scheduler and request reads use separate transactions; no network calls while holding write transactions.
-- Bound provider work and retries; distinguish expired authorization, rate limits, transient failures, and invalid mappings. Set actual limits from provider documentation and agreed freshness requirements. Never loop indefinitely or log sensitive payloads.
-- Dashboard reads do not trigger provider acquisition. Restart uses persisted checkpoints and cached data; repeated acquisition is idempotent. Approval of a polling interval is not approval to regenerate AI content.
-- Before importing provider content, resolve SH-G02-DATA: permitted fields, retention/deletion, local access safeguards and SQLite backup/restore. The Google account-authorization base already has a separately approved encrypted-token/Keychain flow and loopback/CSRF protections; completion of its security verification is tracked separately. Local-only publication is not a substitute for the trusted-OS-user boundary, and remote/Tailscale administration is excluded.
-- TaskNotes-specific SH-G02-DATA policy is approved: current selected-inbox metadata and complete own task bodies may be cached locally without version history; verified inbox archival/deletion removes that cache, while failed/incomplete reads preserve it with warnings. The additional approved archive exception permits only bounded frontmatter reads for specific dependency references under the paired explicit root/prefix, or exact-basename fallback for unresolved unqualified wikilinks. Confirm the configured TaskNotes tag/property marker from that same frontmatter before trusting status; if tag recognition would require a body read, fail incomplete. Never read/cache/serialize archive bodies or import/list/index archive entities. Archive config changes do not change selected-inbox scope or authorize deletion. Manual SQLite backup/restore is implemented using the stdlib SQLite backup API; backups retain removed data until explicitly deleted. Actual read-only Docker/macOS/iCloud access and live runtime safeguards still require proof; this grants nothing for Calendar/Gmail content or credential-key recovery.
-- TaskNotes-specific task semantics and Daily Brief policy are in [the task plan](TASK_PLAN.md#6-daily-brief-and-detail-behavior): nullable priority mapping preserves raw source value; explicit blocked statuses map to Backlog plus an independent flag; dependency-derived blocked state preserves stage; only configured completed statuses resolve dependencies; Done/Canceled are excluded from the brief. Today includes In progress as display policy without fabricating a plan; next-seven-day future horizon; metric counts distinct Today tasks. Synthetic projection/detail behavior is implemented; verify source reachability, date mapping and the one-minute visibility target against the authorized live source. Acquisition and frontend refresh are separate; provider I/O never occurs in GET handlers.
+- Use typed adapter settings, explicit source IDs, project mappings and bounded acquisition/freshness. TaskNotes archive access requires paired `dependency_archive_root`/`dependency_archive_prefix`; Docker additionally requires matching `TASKNOTES_ARCHIVE_HOST_PATH`, `COS_TASKNOTES_MOUNTED_ARCHIVE_HOST_PATH` and a fixed read-only `/archive` bind. Base/task-only stacks remain archive-free.
+- Calendar coverage is 7 local days back through 30 ahead, with Europe/Warsaw default, 120-second acquisition and 300-second staleness. Google refresh tokens stay encrypted outside SQLite; tokens never enter environment values or logs.
+- One persistent SQLite database holds typed domain records, mappings, decisions and per-scope sync state. Complete reconciliation and success coverage commit atomically per scope; failed/incomplete reads preserve cached content/checkpoints. Missing items are not automatic cancellations, and rolling-window changes do not imply deletion.
+- Calendar deselection hides content; explicit clear invalidates in-flight commits through a generation guard. Lifecycle-managed schedulers use separate transactions; no provider I/O inside write transactions, Redis or Celery.
+- Bound retries and use safe error classes/IDs; never log credentials, titles, descriptions, attendees, bodies or raw payloads. GETs do not trigger acquisition or AI.
+- Calendar content gates `COS_CALENDAR_DATA_ENABLED` and `COS_CALENDAR_BACKUP_READY` default false. Before enabling, verify trusted storage and private backup destinations; readiness is an operator attestation. Private SQLite restore validates schema/permissions, expires out-of-window Calendar content and marks sources pending/stale. Backup rotation/off-host protection remain external obligations.
+- TaskNotes selected-inbox metadata and complete own bodies may be cached without history; verified archival/deletion removes cache, failures preserve stale content. Archive lookup reads bounded frontmatter only for specific dependency references under the paired root/prefix or exact-basename fallback. Confirm the configured task marker from that frontmatter; body-required recognition fails incomplete. No archive bodies, indexing or entity import. Archive config changes preserve the selected inbox scope and trigger reconciliation.
+- TaskNotes policy remains in [TASK_PLAN](TASK_PLAN.md#6-daily-brief-and-detail-behavior): nullable raw-preserving priority, explicit blocked -> Backlog plus flag, dependency blocking preserving stage, only configured completed statuses resolving dependencies, Done/Canceled excluded. Today includes In progress without fabricating a plan; future horizon is seven days and the metric counts distinct Today tasks. Acquisition and frontend refresh remain separate.
 
 ## 7. Cross-domain milestone order
 
@@ -151,14 +153,14 @@ A partially connected system may display the working domains honestly, but do no
 
 | Gate | Must resolve before | Required question/evidence |
 | --- | --- | --- |
-| SH-G01 | Date-driven grouping and real sync | Europe/Warsaw confirmed. TaskNotes one-minute visibility and seven-day future horizon approved; prove actual cadence/freshness limits. Calendar/email query bounds and freshness remain open |
-| SH-G02-CREDENTIAL | Local Google account authorization | Approved credential mechanism and exact narrow Google scopes are implemented; coordinator security/runtime verification remains. Live user authorization requires a user-owned Desktop client and human consent. This does not authorize Calendar data acquisition |
-| SH-G02-DATA | Provider content acquisition/persistence | TaskNotes content/cache and backup policy, current live read-only access, exact own-body persistence and archive-frontmatter privacy are exercised. Real failure stress remains open. Calendar/Gmail retention requires separate approval |
-| TASK-G01 | Live TaskNotes acquisition | Current selected inbox path, 19 unique task filenames, installed 4.11.1 settings and non-root read-only mounts are verified. Actual Obsidian navigation, eviction/permission loss and changed-file timing remain unexercised |
-| TASK-G02 | Live TaskNotes normalization | Current statuses, explicit unset priority, blocked status, aware metadata timestamps and four dependencies (including two archived Done targets) are verified. Additional deadline formats and recurrence remain outside the exercised source |
-| TASK-G03 | Task projection rules | Policy is approved in TASK_PLAN and deterministic grouping/count behavior is implemented; verify all policy cases through the authorized source and actual UI |
-| CAL-G01 | Google Calendar adapter implementation | Authorized accounts/calendars, verified API/permissions, recurrence and incremental-sync semantics |
-| CAL-G02 | Calendar attention metrics | Busy/free, declined/tentative, all-day and cross-account duplicate/conflict policy |
+| SH-G01 | Date-driven grouping and real sync | Europe/Warsaw; TaskNotes one-minute visibility/seven-day future policy; Calendar 7 days back/30 ahead, 120-second acquisition/300-second stale. Prove live timing; email bounds remain open |
+| SH-G02-CREDENTIAL | Local Google account authorization | Narrow read-only scopes and credential mechanism implemented; independent verification, user-owned client and human consent remain live prerequisites |
+| SH-G02-DATA | Provider content acquisition/persistence | TaskNotes selected-source privacy/cache/backup evidence exercised. Calendar gates default off pending actual private volume/backup evidence; Gmail retention remains undecided |
+| TASK-G01 | Live TaskNotes acquisition | Current inbox paths, 19 filenames, installed 4.11.1 and non-root read-only mounts verified. Obsidian navigation, eviction/permissions and changed-file timing remain unexercised |
+| TASK-G02 | Live TaskNotes normalization | Current statuses, unset priority, blocked state, aware metadata and four dependencies (two archived Done) verified; additional deadline formats/recurrence remain outside exercised data |
+| TASK-G03 | Task projection rules | Approved policy and deterministic groups/counts implemented; verify additional authorized source/UI cases |
+| CAL-G01 | Live Google Calendar acceptance | Adapter, occurrence/exception mapping, pagination/cancellation/reconciliation implemented; authorized real exercise follows storage/backup, consent and employer prerequisites |
+| CAL-G02 | Calendar attention metrics | Participation, provisional/declined, all-day, copy equivalence, reservation/conflict/count rules implemented; see verification evidence and remaining live limits |
 | EMAIL-G01 | Gmail adapter implementation | Authorized accounts, label/query scope, verified API/permissions and permitted metadata/body access |
 | EMAIL-G02 | Important-message metrics/classification | Approved relevance rules, unrecognized-message presentation, history horizon and content/privacy limits |
 | BRIEF-G01 | Changes since morning | Whether to add a non-AI morning data baseline while AI is deferred, when it is captured and which changes count; otherwise keep section explicitly unavailable |

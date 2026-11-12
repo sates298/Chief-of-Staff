@@ -25,6 +25,19 @@ const task = (
   priority,
   badges,
 });
+const sampleEvent = (id: string, title: string, time: string, calendarName: string) => ({
+  id,
+  title,
+  time,
+  timeStatus: "upcoming" as const,
+  calendarNames: [calendarName],
+  category: "commitment" as const,
+  participation: "accepted" as const,
+  availability: true,
+  linkedBlocks: [],
+  warnings: [],
+  relationshipReview: false,
+});
 export const sample: BriefPresentation = {
   date: "2026-11-07",
   timezone: "Europe/Warsaw",
@@ -40,17 +53,31 @@ export const sample: BriefPresentation = {
     reasonCode: null,
   },
   metrics: [
-    { id: "meetings", value: 3, availability: ready, stale: false },
+    { id: "events", value: 3, availability: ready, stale: false },
+    { id: "context_events", value: 0, availability: ready, stale: false },
+    { id: "optional_events", value: 0, availability: ready, stale: false },
     { id: "tasks", value: 3, availability: ready, stale: false },
     { id: "important_messages", value: 2, availability: ready, stale: false },
     { id: "alerts", value: 1, availability: ready, stale: false },
   ],
   timeline: {
-    data: [
-      { id: "sample-event-01", time: "09:00–09:30", title: "Planowanie tygodnia", detail: "Kalendarz służbowy", badges: [] },
-      { id: "sample-event-02", time: "11:00–12:00", title: "Przegląd rozwiązania", detail: "Atlas · kalendarz służbowy", projectId: "project-atlas", badges: [] },
-      { id: "sample-event-03", time: "15:00–15:30", title: "Rozmowa z klientem", detail: "Boreal · kalendarz służbowy", projectId: "project-boreal", badges: [] },
-    ],
+    data: {
+      main: [
+        sampleEvent("sample-event-01", "Planowanie tygodnia", "09:00–09:30", "Kalendarz przykładowy"),
+        sampleEvent("sample-event-02", "Przegląd rozwiązania", "11:00–12:00", "Kalendarz przykładowy"),
+        sampleEvent("sample-event-03", "Rozmowa z klientem", "15:00–15:30", "Kalendarz przykładowy"),
+      ],
+      context: [],
+      optional: [],
+      excluded: [],
+      conflicts: [],
+      eventCount: 3,
+      contextualCount: 0,
+      optionalCount: 0,
+      excludedCount: 0,
+      countUncertain: false,
+      countExplanation: null,
+    },
     availability: ready,
     stale: false,
     reasonCode: null,

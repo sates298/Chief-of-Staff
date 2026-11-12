@@ -15,6 +15,15 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
+from app.api.local_security import (
+    COOKIE_NAME as _COOKIE_NAME,
+    canonical_origin as _canonical_origin,
+    host_is_canonical as _host_is_canonical,
+    origin_is_canonical as _origin_is_canonical,
+    safe_headers as _safe_headers,
+    set_session_cookie as _set_session_cookie,
+    wrong_host_response as _wrong_host,
+)
 from app.domain.common import Availability, SourcePhase, SourceState
 from app.domain.tasknotes import TaskNotesConfiguration, TaskNotesStatus
 from app.security.google_accounts import AuthorizationFailure, GoogleAccountService
@@ -22,9 +31,9 @@ from app.integrations.tasknotes.service import inspect_tasknotes_source
 
 _TASKNOTES_COOKIE_NAME = "cos-tasknotes-session"
 
+
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/integrations", tags=["integrations"])
-_COOKIE_NAME = "cos_browser_session"
 _CALLBACK_PATH = "/api/integrations/google/callback"
 _RESULT_CODES = {
     "connected",
@@ -82,35 +91,6 @@ def _service(request: Request) -> GoogleAccountService:
     return request.app.state.google_accounts
 
 
-def _safe_headers() -> dict[str, str]:
-    return {
-        "Cache-Control": "no-store, private",
-        "Pragma": "no-cache",
-        "Referrer-Policy": "no-referrer",
-        "X-Content-Type-Options": "nosniff",
-    }
-
-
-def _canonical_origin(request: Request) -> str:
-    return request.app.state.config.public_origin
-
-
-def _host_is_canonical(request: Request) -> bool:
-    expected = urlsplit(_canonical_origin(request)).netloc
-    return request.headers.get("host", "").lower() == expected.lower()
-
-
-def _origin_is_canonical(request: Request) -> bool:
-    return request.headers.get("origin") == _canonical_origin(request)
-
-
-def _wrong_host(request: Request) -> JSONResponse:
-    return JSONResponse(
-        {"error": "canonical_host_required", "canonical_origin": _canonical_origin(request)},
-        status_code=421,
-        headers=_safe_headers(),
-    )
-
 
 def _error(code: str, status_code: int = 400) -> JSONResponse:
     safe_code = code if code in _RESULT_CODES else "integration_unavailable"
@@ -125,16 +105,6 @@ def _result_redirect(request: Request, result: str) -> RedirectResponse:
     return response
 
 
-def _set_session_cookie(response: Response, request: Request, session_id: str) -> None:
-    response.set_cookie(
-        key=_COOKIE_NAME,
-        value=session_id,
-        max_age=30 * 60,
-        httponly=True,
-        secure=urlsplit(_canonical_origin(request)).scheme == "https",
-        samesite="lax",
-        path="/",
-    )
 
 
 @router.get("")

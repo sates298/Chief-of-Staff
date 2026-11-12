@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.domain.common import SourceRef, entity_id, validate_date_only
+from app.domain.common import SourceRef, TemporalValue, entity_id, validate_date_only
 
 
 class EventStatus(str, Enum):
@@ -15,6 +15,30 @@ class EventStatus(str, Enum):
     TENTATIVE = "tentative"
     CANCELED = "canceled"
     UNKNOWN = "unknown"
+
+
+class ParticipationResponse(str, Enum):
+    ACCEPTED = "accepted"
+    DECLINED = "declined"
+    TENTATIVE = "tentative"
+    NEEDS_ACTION = "needs_action"
+
+
+def _safe_https_url(value: str | None) -> str | None:
+    if value is None:
+        return None
+    from urllib.parse import urlsplit
+
+    parsed = urlsplit(value)
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+        return None
+    return value[:2048]
+
+
+def _validate_optional_url(value: str | None) -> str | None:
+    if value is not None and _safe_https_url(value) is None:
+        raise ValueError("URL must be an absolute HTTPS URL without credentials")
+    return value
 
 
 def _iana_zone(name: str) -> ZoneInfo:
@@ -115,12 +139,38 @@ class CalendarEvent(BaseModel):
     status: EventStatus = EventStatus.UNKNOWN
     busy: bool | None = None
     source_updated_at: AwareDatetime | None = None
+    description: str | None = None
+    location: str | None = None
+    join_url: str | None = None
+    participation: ParticipationResponse | None = None
+    series_id: str | None = None
+    original_start: TemporalValue | None = None
+    equivalence_key: str | None = None
+
+    @field_validator("join_url")
+    @classmethod
+    def validate_join_url(cls, value: str | None) -> str | None:
+        return _validate_optional_url(value)
 
     @field_validator("calendar_id")
     @classmethod
     def validate_calendar_id(cls, value: str) -> str:
         if not value.strip():
             raise ValueError("calendar_id must not be empty")
+        return value
+
+    @field_validator("description", "location")
+    @classmethod
+    def validate_optional_text(cls, value: str | None) -> str | None:
+        if value is not None and len(value) > 100_000:
+            raise ValueError("event text is too large")
+        return value
+
+    @field_validator("series_id", "equivalence_key")
+    @classmethod
+    def validate_optional_identity(cls, value: str | None) -> str | None:
+        if value is not None and (not value.strip() or len(value) > 2048):
+            raise ValueError("event identity is invalid")
         return value
 
     @model_validator(mode="after")

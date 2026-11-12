@@ -1,6 +1,6 @@
 # Calendar domain implementation plan
 
-Date: 2026-11-07. Status: CAL-01 canonical models and tests implemented in code; local Google account authorization/credential protection is implemented separately, but CAL-02 onward remains gated and no Calendar data integration exists. Integrated verification is recorded in ../VERIFICATION.md. Domain prefix: CAL.
+Date: 2026-11-07. Status: canonical models, a gated read-only Google Calendar vertical slice, agenda/settings/detail APIs and UI, source decisions, retention and private backup/restore code are implemented; independent verification is pending and no live event content was accessed. Calendar live acquisition requires verified local storage/backup, user-owned OAuth configuration and human consent; Workspace additionally requires employer/admin permission. Domain prefix: CAL.
 
 ## When to read this doc
 
@@ -16,28 +16,28 @@ Initial delivery includes authorized calendar discovery/selection, canonical eve
 
 ## 2. Current state and confirmed decisions
 
-Canonical Calendar, CalendarEvent and typed timed/all-day spans now live in backend/app/domain/calendars.py, with shared typed SQLite persistence and Daily Brief projections. Temporal helpers preserve exclusive date bounds and actual timezone-aware instants. The local Google authorization manager stores verified account metadata and OAuth grant state, but there are no connected Calendar sources, discovery, recurrence acquisition or approved conflict rules; API health remains independent of calendar freshness.
+Canonical Calendar, CalendarEvent and typed timed/all-day spans live in `backend/app/domain/calendars.py`. The read-only provider protocol and Google REST adapter are in `backend/app/integrations/`; per-calendar reconciliation/scheduling, typed rule/relationship/relevance storage and cached Daily Brief projection are implemented. The data-read gate defaults off. No selected calendar, live account, or provider event is claimed in this implementation report.
 
-Confirmed: Calendar and CalendarEvent are separate canonical objects; source account identity can be shared with Gmail; Google first, iCloud later; local Docker and SQLite. The Google Desktop OAuth layer is limited to `openid`, `email`, `https://www.googleapis.com/auth/calendar.calendarlist.readonly`, and `https://www.googleapis.com/auth/calendar.events.readonly`. OAuth success does not select a calendar or authorize content persistence. Exact account/calendar selection, permissions for live access, recurrence/incremental semantics and attention policies still need evidence or approval; company Workspace access additionally requires employer permission and admin-policy approval.
+Confirmed implementation policy: selected readable Google calendars can be independently selected and marked participating. Coverage uses 7 days before through 30 days after the application local day, runs every 120 seconds and is stale after 300 seconds. Main event count, context/declined/excluded categories, accepted/provisional response, free/busy distinction, verified copy equivalence, conflicts, and count uncertainty follow the approved acceptance rules. iCloud/family access, event mutations, automatic Busy writes, AI and a time-grid view remain out of scope.
 
 ## 3. Canonical model and semantics
 
 | Type | Proposed minimum fields | Semantics |
 | --- | --- | --- |
 | Calendar | id, SourceRef, name, timezone?, source_updated_at? | Selectable source collection with stable identity; not a CoS Project |
-| CalendarEvent | id, SourceRef, calendar_id, title?, span, status, busy?, source_updated_at? | One source occurrence; missing/private title and unknown busy state remain explicit |
-| EventStatus | confirmed, tentative, canceled, unknown | Only verified provider mapping may establish a value |
+| CalendarEvent | id, SourceRef, calendar_id, title?, span, status, busy?, description?, location?, join_url?, participation?, series_id?, original_start?, equivalence_key? | One source occurrence; source facts and personal RSVP are distinct; no attendee list or arbitrary payload |
+| EventStatus | confirmed, tentative, canceled, unknown | Provider event lifecycle only; it does not establish personal acceptance |
 | TimedSpan | start_at, end_at, source_timezone? | Aware instants with positive duration; preserve relevant source timezone |
 | AllDaySpan | start_date, end_date_exclusive | Date-based interval; no midnight UTC approximation |
-| EventAssessment | event_ids, rule, explanation, evaluated_at | Derived conflict/attention result, not source event mutation |
+| Relevance/relationship decisions | occurrence/series scope, optional choice, positive/negative directed relationships | Persisted CoS interpretation, separate from provider facts |
 
 Use shared stable IDs/source keys. An event points to its canonical calendar ID; source account provenance remains available. Optional later project association is explicit and independent of calendar identity.
 
-Recurring events are represented as occurrences in the requested time window, not by showing both a series master and each instance. Preserve source identity of an instance, including original occurrence identity when moved, as verified during CAL-02. Expanded windows and exception/cancellation handling must not change existing occurrence IDs. Do not invent recurrence IDs from titles or new start times.
+Recurring events are acquired as occurrences, not by showing both a series master and its instances. Preserve source scope and original occurrence identity when moved; the Google adapter uses recurrence identity plus the original start for stable occurrence IDs. Cross-account equivalence includes iCalUID plus occurrence identity; iCalUID alone does not merge different recurring instances. A title/time match never merges events. If verified copies disagree, show the variants and disagreement rather than choosing one silently.
 
-All-day end dates are exclusive. Timed interval overlap uses half-open intervals [start, end), so back-to-back events do not conflict. An event spanning midnight appears where it overlaps the selected local day; clipping its visual display must not change stored source times. Reject/quarantine invalid temporal mappings with incomplete coverage, not an apparently successful silent drop.
+All-day end dates are exclusive. Timed interval overlap uses half-open intervals [start, end), so back-to-back events do not conflict. An event spanning midnight appears where it overlaps the selected local day; stored source times are not clipped. Reject/quarantine invalid required temporal mappings without claiming complete coverage.
 
-Canceled is not confirmed; busy unknown is not busy=true. Private/redacted events retain only permitted fields. Free/busy blocks lacking verified event identity are not silently fabricated as ordinary CalendarEvent objects; if that is the only access available, resolve the model/scope at CAL-G01 before claiming an events integration.
+Canceled occurrences are explicit provider evidence, never fabricated spans. A changed rolling window or failed/inaccessible page does not mean cancellation. Reconciliation records explicit cancellation separately from no-longer-in-window; source disable/deselection hides data without source deletion. Private/redacted event values remain absent. Descriptions are stored as plain readable text, not raw HTML.
 
 ## 4. Boundaries and file ownership
 
@@ -49,13 +49,17 @@ CalendarProvider needs read-only discovery of authorized calendars and bounded o
 
 ## 5. Configuration and acquisition
 
-- Explicit per-account included calendar IDs; readable labels/colors are display data, not selection identity. Reconnect does not create new logical accounts/calendars.
-- Required application timezone, bounded acquisition horizon, refresh/stale policy, and approved handling of all-day, tentative/declined and free/busy information. Verify attendees/response data only if the chosen attention policy needs it; do not ingest complete attendee lists speculatively.
-- CAL-G01 verifies actual account/calendar selection, consent, Calendar API documentation/client versions, recurrence expansion, exceptions, cancellation and full/incremental reconciliation. The implemented account-authorization scopes are narrow and read-only, but live OAuth success is not a Calendar source and does not approve provider-content persistence.
-- The checkpoint belongs to a specific selected calendar/query contract. A changed window/filter requires compatible re-acquisition, not blind cursor reuse. New window coverage must not be claimed from old-window success.
-- A complete reconciliation can remove absent occurrences only within its verified scope. An expired cursor, inaccessible calendar or partial page failure retains cached records and cannot imply mass cancellation/deletion.
-- Calendar metadata changes update the same calendar object. Deselecting a calendar hides it without deleting the source; expiration/retention of cached data follows SH-G02-DATA. A canceled occurrence updates/removes active presentation based on verified provider evidence.
-- Multiple accounts can contain copied representations of the same meeting. Preserve source identity. Do not merge by title/time or treat cross-account copies as two competing commitments without CAL-G02-approved equivalence/conflict policy.
+- Explicit per-account included calendar IDs with independent enable, freshness, availability and safe error state. OAuth success is not source selection or readiness.
+- Application timezone defaults Europe/Warsaw. Calendar horizon is seven days back and thirty days ahead, relative to local day; query end is exclusive and records intersecting the horizon are retained, including ongoing multi-day events.
+- Poll selected calendars every 120 seconds and derive staleness after 300 seconds. Each calendar is independently acquired and committed atomically; incomplete pagination/failure cannot advance coverage or delete unseen records. Pagination, events, body size, timeout and retries are bounded.
+- Google list and event reads use the existing read-only scopes/credential vault. Full bounded reads are used; moving windows do not reuse incompatible sync tokens. No acquisition occurs during agenda/detail GETs.
+- Per selected calendar, successful normalized content, cancellation/reconciliation and coverage commit in one SQLite transaction. A source generation guard prevents in-flight acquisition from committing after explicit clear-source-data; account disconnect stops future acquisition. Deselecting hides data and does not imply source deletion.
+- Provider content is rolling cache only. Retain events intersecting the 7d-back/30d-ahead window; clear/expire out-of-window content without retaining old titles/descriptions solely for annotations. Keep only bounded minimal IDs/relationship observations needed for correction and broken-reservation warnings; relationship observations expire after 90 days and are capped at 10,000 newest pairs. Restores expire content and mark source coverage stale/pending.
+- Source duplicates are grouped only by verified occurrence equivalence or explicit local decision; disagreements remain visible. Separate event equivalence from directed many-to-many reservation links. Reservation links never merge event groups.
+- Busy rule enabled by default: literal case-insensitive title marker `busy` over selected participating calendars; each block must fully contain a non-block target. A block may reserve multiple events and multiple blocks may reserve one event; do not infer Busy-to-Busy. Partial overlap is ineligible and half-open timed intervals do not overlap at a shared endpoint. Disagreement between verified source-copy marker variants remains uncertain.
+- Relationship precedence: for grouping and directed reservation pairs, occurrence decisions across verified copies precede matching series decisions, which precede automatic rules. Series decisions match only occurrences with the same original start. At one scope, `SEPARATE` or rejected `RESERVES` vetoes until reset; positive `RESERVES` produces one manual link. A more-specific positive overrides lower-scope decisions, and manual origin wins deduplication. Relationship API requests require an explicit scope; the UI defaults to occurrence.
+
+Google provider facts were checked against the primary [events.list reference](https://developers.google.com/workspace/calendar/api/v3/reference/events/list), [event resource reference](https://developers.google.com/workspace/calendar/api/v3/reference/events), and [calendarList.list reference](https://developers.google.com/workspace/calendar/api/v3/reference/calendarList/list): `singleEvents=true` expands recurring events into instances; `showDeleted=true` includes cancelled events/instances; pagination is complete only when no nextPageToken remains; `timeMin` and `timeMax` are exclusive event-end/event-start bounds and cannot be combined with syncToken. Google documents `originalStartTime` as immutable and unique for an occurrence even when moved, while recurring instances have distinct event IDs but share iCalUID. The adapter uses recurrence ID plus original start for stable source identity and iCalUID plus occurrence identity only for cross-copy equivalence. All-day `end.date` is exclusive; timed `dateTime` carries offset/timezone. Only the attendee entry with `self=true` is normalized, and no attendee list is retained. `calendarList.list` identifies `freeBusyReader` as busy-only access; the adapter excludes it because it cannot read event details required by this contract.
 
 ## 6. Daily Brief interface
 
@@ -63,9 +67,9 @@ For a requested local date, compute the day's actual UTC boundaries using the se
 
 The UI derives past/current/upcoming state using captured current time and refreshes that state as time advances without requiring a new provider sync or AI generation. All-day events need distinct presentation. A historical event does not complete any linked task.
 
-The meetings metric requires an agreed event inclusion policy under CAL-G02: not every all-day calendar entry is necessarily a meeting. Count the complete approved query, not just rendered rows. With missing/stale source coverage use the shared availability contract and visibly partial counts.
+The headline metric is `metrics.events` and the Polish label is `Wydarzenia`; count distinct main accepted/provisional commitments, not blocks. Context, declined optional and excluded groups retain separate counts/views. Linked blocks add no count. Count uncertainty and partial coverage are explicit. Conflicts use confirmed vs possible certainty, do not duplicate equivalent source copies, and suppress only direct block-versus-linked-event findings; full block intervals still conflict with unrelated events.
 
-Attention rules use canonical spans and approved busy/participation/equivalence policy. No automatic write-back. Matching-copy ambiguity must not produce an authoritative conflict claim. Conflicts and any source changes are separately traceable; morning comparison remains gated by BRIEF-G01.
+The detail API returns per-source freshness/coverage, variants, sanitized descriptions, attendance/availability, source/join links, linked block calendars/titles/full intervals/origin, disagreements, warnings, saved local decisions with reset controls, and local choice. The modal can explicitly separate a provider-grouped source variant for this occurrence. Local relevance and relationship APIs write only CoS decisions under the shared Host/Origin/browser session/CSRF pattern; source event endpoints remain read-only. The UI includes discovery/selection, Busy marker/scope settings, centered native details modal and excluded-event recovery.
 
 ## 7. Implementation milestones
 
@@ -75,9 +79,11 @@ Attention rules use canonical spans and approved busy/participation/equivalence 
 - Scope: typed Calendar/CalendarEvent, status, TimedSpan/AllDaySpan, stable source references, interval validation and derived assessment shape.
 - Dependencies: shared identity/time agreement; coordinate with BRIEF-01. No live authorization required.
 - Acceptance: all-day is not a timestamp; event identity includes verified source scope; invalid/naive timed spans are rejected; back-to-back timed events do not overlap; no relationship implies task completion.
-- Verification: focused temporal/identity tests covering date-only ranges, midnight spans and DST local-day boundaries. Provider recurrence compatibility is not claimed yet.
+- Verification: focused temporal/identity tests are authored; independent verification remains pending. Google recurrence handling is implemented in CAL-02/03 code but requires live/provider validation.
 
 ### CAL-02 — Verify Google access and calendar selection
+
+Implementation status: read-only Google discovery and mapping are implemented; independent verification, consented live exercise, storage/backup prerequisite and account permission remain.
 
 - Objective: establish an authorized, evidence-backed source contract for one user-approved Google account first; validate additional/company accounts only when authorized.
 - Scope: confirm the approved account and selected calendars, consent/read-only permissions, source IDs/time zones, recurrence/exception identity, pagination, cancellation and incremental behavior.
@@ -87,6 +93,8 @@ Attention rules use canonical spans and approved busy/participation/equivalence 
 
 ### CAL-03 — Persisted Google Calendar adapter and synchronization
 
+Implementation status: adapter, persisted selection, atomic scope reconciliation and in-process scheduler are implemented in code; independent verification and live persisted-readback evidence are pending.
+
 - Objective: provide idempotent, restart-safe acquisition with correct occurrence reconciliation.
 - Scope: concrete adapter, discovery/selection configuration, shared scheduler hookup, schema/migrations, transactional calendar/event/checkpoint writes and per-calendar error isolation.
 - Dependencies: CAL-01, CAL-02, BRIEF-03; approved bounds/retention.
@@ -95,11 +103,13 @@ Attention rules use canonical spans and approved busy/participation/equivalence 
 
 ### CAL-04 — Timeline, metrics and factual attention
 
+Implementation status: `metrics.events`, agenda/detail/settings, deterministic grouping/rules/conflicts and local correction controls are implemented; behavior/UI verification is pending. No full Calendar page or event writes are included.
+
 - Objective: render a real multi-account calendar timeline with honest freshness and approved conflict rules.
-- Scope: local-day query, sorting/clipping, past/current/upcoming state, all-day display, approved meetings/conflicts metrics and source distinctions.
-- Dependencies: CAL-03, CAL-G02, BRIEF-02.
-- Acceptance: events from selected calendars appear under one timeline; canceled/excluded events follow approved policy; source copies do not create unapproved false conflicts; passing time changes visual state without modifying records/tasks; partial accounts are visibly partial.
-- Verification: deterministic interval/copy-policy tests followed by actual Daily Brief HTTP and UI inspection across date boundaries, both themes and narrow layout; simulate one source failure without suppressing mail/tasks.
+- Scope: local-day occurrences, compact chronological agenda, past/current/upcoming state, all-day display, `metrics.events`, contextual/optional/excluded counts, source disagreement and approved conflict rules.
+- Dependencies: CAL-03, user-approved acceptance policy and BRIEF-02. Independent verification and live account exercise remain separate evidence gates.
+- Acceptance: selected calendar events appear in one agenda; source copies do not create duplicate counts/conflicts; passing time changes presentation only; partial accounts are visibly partial; linked blocks retain full spans and names.
+- Verification: deterministic interval/copy-policy tests and actual Daily Brief HTTP/UI inspection across date boundaries, themes and narrow layout; exercise one source failure without suppressing other domains. Not yet executed for this implementation.
 
 ### CAL-05 — iCloud and subsequent attributes
 
@@ -123,11 +133,11 @@ Attention rules use canonical spans and approved busy/participation/equivalence 
 | Current time passes an event end | Visual state updates; no task completion or source write |
 | No selected events after successful sync | Ready empty result, distinct from unavailable source |
 
-These are future implementation checks, not checks run while writing the plan.
+These are implementation acceptance scenarios; focused behavior tests are authored and independent verification is pending. Live-source scenarios remain blocked until consent and privacy gates are met.
 
 ## 9. Dependencies, decision gates, and rollout
 
-Read [shared gates](SHARED_CONTRACTS.md#8-open-decision-gates). CAL-G01 resolves actual accounts/API semantics; CAL-G02 resolves event inclusion, attendance/busy and duplicate/conflict policies; SH-G01/02-CREDENTIAL/02-DATA cover time/freshness, credential verification and content retention/access/backup. Resolve product choices with the user and technical facts with verified documentation/source data.
+Read [shared gates](SHARED_CONTRACTS.md#8-open-decision-gates). CAL-G01 adapter/selection/query semantics are implemented; independent verification, actual authorized account access and the content-storage gate remain. CAL-G02 policy is approved and represented in code; independent rule/API/UI behavior verification remains. SH-G01 Calendar horizon/cadence are resolved. SH-G02-CREDENTIAL, SH-G02-DATA and applicable employer/admin permission still gate live access.
 
 Rollout: CAL-01 -> CAL-02 -> CAL-03 -> CAL-04, then BRIEF-04. Google account authorization and Calendar discovery remain technically independent of TaskNotes access. The user-selected [implementation order](../ROADMAP.md) now delivers the TaskNotes connected slice first, then reuses its shared acquisition foundation for Calendar. Full Calendar scope still requires all configured required accounts; CAL-05 adds iCloud later.
 
