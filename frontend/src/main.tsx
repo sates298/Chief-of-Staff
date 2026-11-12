@@ -81,13 +81,11 @@ type SectionCopy = {
 };
 
 const emptyBrief = emptyBriefPresentation();
-const metricIndexes: Record<MetricView["id"], number> = {
+const metricIndexes: Partial<Record<MetricView["id"], number>> = {
   events: 0,
-  context_events: 1,
-  optional_events: 2,
-  tasks: 3,
-  important_messages: 4,
-  alerts: 5,
+  tasks: 1,
+  important_messages: 2,
+  alerts: 3,
 };
 const availabilityLabels: Record<Availability, string> = {
   not_configured: copy.availability.not_configured,
@@ -444,12 +442,14 @@ function App() {
             </div>
             <div className="metrics">
               {brief.metrics.map((metric) => {
-                const [label, detail] = copy.overview.metrics[metricIndexes[metric.id]];
+                const index = metricIndexes[metric.id];
+                if (index === undefined) return null;
+                const [label, detail] = copy.overview.metrics[index];
                 return (
                   <article className="metric card" key={metric.id}>
-                    <div className={`metric-icon tone-${metricIndexes[metric.id]}`}>
+                    <div className={`metric-icon tone-${index}`}>
                       <Icon
-                        name={(["calendar", "calendar", "calendar", "target", "mail", "alert"] as const)[metricIndexes[metric.id]]}
+                        name={(["calendar", "target", "mail", "alert"] as const)[index]}
                         size={19}
                       />
                     </div>

@@ -116,8 +116,6 @@ export const copy = {
     description: "Najważniejsze informacje w jednym miejscu",
     metrics: [
       ["Wydarzenia", "Główne zobowiązania"],
-      ["Kontekst", "Informacje bez potwierdzonego udziału"],
-      ["Jeśli masz czas", "Zaproszenia odrzucone"],
       ["Zadania", "Na dziś"],
       ["Ważne wiadomości", "Do przejrzenia"],
       ["Alerty", "Wymagają uwagi"],
