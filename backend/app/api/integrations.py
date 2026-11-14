@@ -3,11 +3,12 @@ from __future__ import annotations
 import hmac
 import json
 import logging
+import os
 import re
 import secrets
-import sqlite3
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from fastapi import APIRouter, Request, Response
@@ -24,10 +25,21 @@ from app.api.local_security import (
     set_session_cookie as _set_session_cookie,
     wrong_host_response as _wrong_host,
 )
-from app.domain.common import Availability, SourcePhase, SourceState
-from app.domain.tasknotes import TaskNotesConfiguration, TaskNotesStatus
-from app.security.google_accounts import AuthorizationFailure, GoogleAccountService
-from app.integrations.tasknotes.service import inspect_tasknotes_source
+
+from app.security.google_accounts import AuthorizationFailure
+from app.domain.common import Availability, SourcePhase
+from app.domain.tasknotes import (
+    TASKNOTES_PRESET_VERSION,
+    TaskNotesConfiguration,
+    TaskNotesMappings,
+    TaskNotesStatus,
+    tasknotes_v1_mappings,
+)
+from app.persistence.sqlite import (
+    TaskNotesRevisionConflict,
+    TaskNotesRootConflict,
+    TaskNotesSourceLimitReached,
+)
 
 _TASKNOTES_COOKIE_NAME = "cos-tasknotes-session"
 
@@ -71,6 +83,10 @@ _RESULT_CODES = {
     "csrf_rejected",
     "configuration_invalid",
     "tasknotes_configuration_unavailable",
+    "tasknotes_revision_conflict",
+    "tasknotes_roots_overlap",
+    "tasknotes_source_limit",
+    "tasknotes_source_not_found",
 }
 _CALLBACK_QUERY_KEYS = {
     "state",
@@ -287,113 +303,129 @@ def disconnect_google(request: Request, account_id: str) -> Response:
     )
 
 
-def _tasknotes_availability(states: tuple[SourceState, ...]) -> Availability:
-    enabled = [state for state in states if state.phase != SourcePhase.DISABLED]
-    if not enabled:
-        return Availability.PENDING
-    if any(state.phase == SourcePhase.READY and not state.stale for state in enabled):
-        return Availability.READY
-    if any(state.last_success_at is not None for state in enabled):
-        return Availability.PARTIAL
-    if any(state.phase == SourcePhase.ERROR for state in enabled):
-        return Availability.UNAVAILABLE
-    return Availability.PENDING
-
-
-def _tasknotes_status(request: Request) -> TaskNotesStatus:
-    runtime = request.app.state.config.tasknotes_runtime
-    stored = request.app.state.store.tasknotes_configuration()
-    if stored is None:
-        return TaskNotesStatus(
-            configuration=None,
-            readiness="not_configured",
-            availability=Availability.NOT_CONFIGURED,
-            runtime=runtime,
-            mount_status="not_applicable",
-        )
-
+def _tasknotes_source_status(
+    request: Request, stored: object
+) -> TaskNotesStatus:
     configuration = stored.configuration
+    runtime = request.app.state.config.tasknotes_runtime
     states = (
         request.app.state.store.task_source_states(
-            configuration.source_key,
-            stored.scope_id,
-            datetime.now(UTC),
+            configuration.source_key, stored.scope_id, datetime.now(UTC)
         )
         if configuration.source_key is not None
         else ()
     )
-    last_attempt = max(
-        (state.last_attempt_at for state in states if state.last_attempt_at is not None),
-        default=None,
-    )
-    last_success = max(
-        (state.last_success_at for state in states if state.last_success_at is not None),
-        default=None,
-    )
-    stale = any(state.stale for state in states)
-    availability = (
-        Availability.DISABLED
-        if not configuration.enabled
-        else _tasknotes_availability(states)
+    state = next(
+        (
+            item
+            for item in states
+            if item.connection_id == f"tasknotes:{configuration.source_key or 'source'}"
+        ),
+        None,
     )
     if not configuration.enabled:
+        availability = Availability.DISABLED
         readiness = "disabled"
-        mount_status = "not_applicable"
-        error_code = None
-    else:
-        access = inspect_tasknotes_source(
-            configuration,
-            runtime=runtime,
-            mounted_host_path=request.app.state.config.tasknotes_mounted_host_path,
-            mounted_archive_host_path=(
-                request.app.state.config.tasknotes_mounted_archive_host_path
-            ),
+    elif state is None:
+        availability = Availability.PENDING
+        readiness = "pending"
+    elif state.phase == SourcePhase.PENDING:
+        availability = (
+            Availability.PARTIAL
+            if state.last_success_at is not None
+            else Availability.PENDING
         )
-        readiness = access.readiness
-        mount_status = access.mount_status
-        error_code = access.error_code
-        if access.readiness in {
-            "mount_required",
-            "mount_mismatch",
-            "task_root_unavailable",
-            "dependency_archive_unavailable",
-        }:
-            stale = last_success is not None
-        if access.readiness == "ready":
-            if availability == Availability.READY:
-                readiness = "ready"
-                error_code = None
-            elif availability == Availability.PARTIAL:
-                readiness = "partial"
-                error_code = next(
-                    (state.error_code for state in states if state.error_code is not None),
-                    None,
-                )
-            elif availability == Availability.UNAVAILABLE:
-                readiness = "unavailable"
-                error_code = next(
-                    (state.error_code for state in states if state.error_code is not None),
-                    "tasknotes_read_failed",
-                )
-            else:
-                readiness = "pending"
-                error_code = None
+        readiness = "partial" if state.last_success_at is not None else "pending"
+    elif state.phase == SourcePhase.READY and not state.stale:
+        availability = Availability.READY
+        readiness = "ready"
+    elif state.last_success_at is not None:
+        availability = Availability.PARTIAL
+        readiness = "partial"
+    elif state.phase == SourcePhase.ERROR:
+        availability = Availability.UNAVAILABLE
+        readiness = {
+            "task_root_mount_required": "mount_required",
+            "task_root_mount_mismatch": "mount_mismatch",
+            "task_root_mount_unavailable": "task_root_unavailable",
+            "task_root_unavailable": "task_root_unavailable",
+            "dependency_archive_mount_required": "dependency_archive_unavailable",
+            "dependency_archive_mount_mismatch": "dependency_archive_unavailable",
+            "dependency_archive_mount_unavailable": "dependency_archive_unavailable",
+            "dependency_archive_unavailable": "dependency_archive_unavailable",
+            "configuration_incomplete": "configuration_incomplete",
+        }.get(state.error_code, "unavailable")
+    else:
+        availability = Availability.PENDING
+        readiness = "pending"
+    error_code = state.error_code if state is not None else None
+    if not configuration.enabled or runtime == "host":
+        mount_status = "not_applicable"
+    elif error_code == "task_root_mount_mismatch":
+        mount_status = "mismatch"
+    elif error_code == "task_root_mount_required":
+        mount_status = "required"
+    elif state is not None and state.phase == SourcePhase.READY:
+        mount_status = "mounted"
+    else:
+        mount_status = "unavailable"
     return TaskNotesStatus(
+        integration_id=stored.integration_id,
+        revision=stored.revision,
+        preset_version=stored.preset_version,
         configuration=configuration,
         readiness=readiness,
         availability=availability,
         runtime=runtime,
         mount_status=mount_status,
-        mounted_host_path=(
-            str(request.app.state.config.tasknotes_mounted_host_path)
-            if request.app.state.config.tasknotes_mounted_host_path is not None
-            else None
-        ),
-        last_attempt_at=last_attempt,
-        last_success_at=last_success,
-        stale=stale,
+        last_attempt_at=state.last_attempt_at if state is not None else None,
+        last_success_at=state.last_success_at if state is not None else None,
+        stale=state.stale if state is not None else False,
         error_code=error_code,
     )
+
+
+def _tasknotes_aggregate_availability(
+    statuses: list[TaskNotesStatus],
+) -> Availability:
+    if not statuses:
+        return Availability.NOT_CONFIGURED
+    enabled = [status for status in statuses if status.availability != Availability.DISABLED]
+    if not enabled:
+        return Availability.DISABLED
+    if all(status.availability == Availability.READY for status in enabled):
+        return Availability.READY
+    if any(
+        status.availability in {Availability.READY, Availability.PARTIAL}
+        for status in enabled
+    ):
+        return Availability.PARTIAL
+    if any(status.availability == Availability.UNAVAILABLE for status in enabled):
+        return Availability.UNAVAILABLE
+    return Availability.PENDING
+
+
+def _tasknotes_read_guard(request: Request) -> Response | None:
+    if not _host_is_canonical(request):
+        return _wrong_host(request)
+    if request.headers.get("x-cos-request") != "integrations":
+        return _error("integration_request_header_required", 403)
+    origin = request.headers.get("origin")
+    if origin is not None and not _origin_is_canonical(request):
+        return _error("origin_rejected", 403)
+    return None
+
+
+def _tasknotes_write_guard(request: Request) -> Response | None:
+    if not _host_is_canonical(request):
+        return _wrong_host(request)
+    if not _origin_is_canonical(request):
+        return _error("origin_rejected", 403)
+    if request.headers.get("x-cos-request") != "integrations":
+        return _error("integration_request_header_required", 403)
+    if not _tasknotes_csrf_matches(request):
+        return _error("csrf_rejected", 403)
+    return None
 
 
 def _tasknotes_csrf_token(request: Request) -> str:
@@ -423,21 +455,82 @@ def _tasknotes_csrf_matches(request: Request) -> bool:
     )
 
 
-@router.get("/tasknotes")
-def tasknotes_status(request: Request) -> Response:
-    if not _host_is_canonical(request):
-        return _wrong_host(request)
-    if request.headers.get("x-cos-request") != "integrations":
-        return _error("integration_request_header_required", 403)
-    origin = request.headers.get("origin")
-    if origin is not None and not _origin_is_canonical(request):
-        return _error("origin_rejected", 403)
+async def _tasknotes_request_body(request: Request) -> bytes | None:
+    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+        return None
+    declared_size = request.headers.get("content-length")
+    if declared_size and (not declared_size.isdigit() or int(declared_size) > 32768):
+        return None
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > 32768:
+            return None
+        body.extend(chunk)
+    return bytes(body)
+
+
+def _tasknotes_json_body(raw: bytes) -> dict[str, object] | None:
     try:
-        csrf_token = _tasknotes_csrf_token(request)
-        status = _tasknotes_status(request)
-    except Exception:
-        logger.warning("TaskNotes integration status unavailable")
-        return _error("tasknotes_configuration_unavailable", 503)
+        value = json.loads(raw)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _tasknotes_configuration_with_nested_archive_exclusion(
+    configuration: TaskNotesConfiguration,
+    *,
+    previous: TaskNotesConfiguration | None = None,
+    preserve_previous_exclusions: bool = False,
+) -> TaskNotesConfiguration:
+    exclusions = list(configuration.excluded_relative_paths)
+
+    def nested_archive_relative(
+        candidate: TaskNotesConfiguration | None,
+    ) -> str | None:
+        if (
+            candidate is None
+            or candidate.task_root is None
+            or candidate.dependency_archive_root is None
+        ):
+            return None
+        task_root = os.path.normpath(candidate.task_root)
+        archive_root = os.path.normpath(candidate.dependency_archive_root)
+        try:
+            relative = Path(archive_root).relative_to(Path(task_root))
+        except ValueError:
+            return None
+        if not relative.parts:
+            raise ValueError("archive root cannot equal the task root")
+        return relative.as_posix()
+
+    previous_exclusion = nested_archive_relative(previous)
+    current_exclusion = nested_archive_relative(configuration)
+    if (
+        previous_exclusion is not None
+        and previous_exclusion != current_exclusion
+        and previous_exclusion in exclusions
+        and not preserve_previous_exclusions
+    ):
+        exclusions.remove(previous_exclusion)
+    if current_exclusion is not None and current_exclusion not in exclusions:
+        exclusions.append(current_exclusion)
+    if exclusions == configuration.excluded_relative_paths:
+        return configuration
+    return configuration.model_copy(update={"excluded_relative_paths": exclusions})
+
+
+def _tasknotes_mappings_preset(
+    mappings: TaskNotesMappings, timezone: str | None
+) -> str:
+    expected = tasknotes_v1_mappings(timezone or "Europe/Warsaw")
+    return TASKNOTES_PRESET_VERSION if mappings == expected else "custom"
+
+
+def _tasknotes_status_response(
+    request: Request, stored: object, csrf_token: str
+) -> JSONResponse:
+    status = _tasknotes_source_status(request, stored)
     response = JSONResponse(
         {
             "canonical_origin": _canonical_origin(request),
@@ -453,47 +546,258 @@ def tasknotes_status(request: Request) -> Response:
     return response
 
 
-async def _tasknotes_request_body(request: Request) -> bytes | None:
-    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
-        return None
-    declared_size = request.headers.get("content-length")
-    if declared_size and (not declared_size.isdigit() or int(declared_size) > 32768):
-        return None
-    body = bytearray()
-    async for chunk in request.stream():
-        if len(body) + len(chunk) > 32768:
-            return None
-        body.extend(chunk)
-    return bytes(body)
+def _tasknotes_defaults(request: Request) -> dict[str, object]:
+    timezone = request.app.state.config.timezone or "Europe/Warsaw"
+    return {
+        "preset_version": TASKNOTES_PRESET_VERSION,
+        "timezone": timezone,
+        "mappings": tasknotes_v1_mappings(timezone).model_dump(mode="json"),
+    }
 
 
-@router.put("/tasknotes")
-async def save_tasknotes_configuration(request: Request) -> Response:
-    if not _host_is_canonical(request):
-        return _wrong_host(request)
-    if not _origin_is_canonical(request):
-        return _error("origin_rejected", 403)
-    if request.headers.get("x-cos-request") != "integrations":
-        return _error("integration_request_header_required", 403)
-    if not _tasknotes_csrf_matches(request):
-        return _error("csrf_rejected", 403)
-    body = await _tasknotes_request_body(request)
-    if body is None:
-        return _error("configuration_invalid", 422)
+@router.get("/tasknotes")
+def tasknotes_status(request: Request) -> Response:
+    denied = _tasknotes_read_guard(request)
+    if denied is not None:
+        return denied
     try:
-        configuration = TaskNotesConfiguration.model_validate(json.loads(body))
-    except (json.JSONDecodeError, ValidationError, TypeError, ValueError):
-        return _error("configuration_invalid", 422)
-    try:
-        await run_in_threadpool(
-            request.app.state.store.save_tasknotes_configuration,
-            configuration,
+        stored_sources = request.app.state.store.tasknotes_configurations()
+        statuses = [
+            _tasknotes_source_status(request, stored) for stored in stored_sources
+        ]
+        csrf_token = _tasknotes_csrf_token(request)
+        response = JSONResponse(
+            {
+                "canonical_origin": _canonical_origin(request),
+                "csrf_token": csrf_token,
+                "runtime": request.app.state.config.tasknotes_runtime,
+                "availability": _tasknotes_aggregate_availability(statuses).value,
+                "sources": [status.model_dump(mode="json") for status in statuses],
+            },
+            headers={
+                **_safe_headers(),
+                "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+            },
         )
-        status = await run_in_threadpool(_tasknotes_status, request)
+        _set_tasknotes_cookie(response, request, csrf_token)
+        return response
     except Exception:
-        logger.warning("TaskNotes configuration could not be saved")
+        logger.warning("TaskNotes integration status unavailable")
         return _error("tasknotes_configuration_unavailable", 503)
-    return JSONResponse(
-        status.model_dump(mode="json"),
-        headers=_safe_headers(),
+
+
+@router.get("/tasknotes/defaults")
+def tasknotes_defaults(request: Request) -> Response:
+    denied = _tasknotes_read_guard(request)
+    if denied is not None:
+        return denied
+    try:
+        return JSONResponse(_tasknotes_defaults(request), headers=_safe_headers())
+    except Exception:
+        logger.warning("TaskNotes defaults unavailable")
+        return _error("tasknotes_configuration_unavailable", 503)
+
+
+@router.get("/tasknotes/{integration_id:path}")
+def tasknotes_source(request: Request, integration_id: str) -> Response:
+    denied = _tasknotes_read_guard(request)
+    if denied is not None:
+        return denied
+    try:
+        stored = request.app.state.store.tasknotes_configuration(integration_id)
+    except Exception:
+        logger.warning("TaskNotes source status unavailable")
+        return _error("tasknotes_configuration_unavailable", 503)
+    if stored is None:
+        return _error("tasknotes_source_not_found", 404)
+    return _tasknotes_status_response(request, stored, _tasknotes_csrf_token(request))
+
+
+def _tasknotes_create_configuration(
+    payload: dict[str, object],
+    *,
+    source_key: str,
+    timezone: str | None,
+) -> tuple[TaskNotesConfiguration, str]:
+    allowed = {
+        "task_root",
+        "dependency_archive_root",
+        "dependency_archive_prefix",
+        "archive_relative_path",
+        "excluded_relative_paths",
+        "display_name",
+        "vault_name",
+        "source_relative_prefix",
+        "installed_version",
+        "mapping_overrides",
+    }
+    if set(payload) - allowed or not isinstance(payload.get("task_root"), str):
+        raise ValueError("invalid TaskNotes source fields")
+    mappings = tasknotes_v1_mappings(timezone or "Europe/Warsaw").model_dump()
+    overrides = payload.get("mapping_overrides", {})
+    if not isinstance(overrides, dict) or set(overrides) - set(mappings):
+        raise ValueError("invalid TaskNotes mapping overrides")
+    mappings.update(overrides)
+    configuration_values: dict[str, object] = {
+        key: payload[key]
+        for key in allowed - {"mapping_overrides"}
+        if key in payload
+    }
+    configuration_values.update(
+        {
+            "enabled": True,
+            "source_key": source_key,
+            "mappings": mappings,
+        }
+    )
+    configuration = TaskNotesConfiguration.model_validate(configuration_values)
+    if not configuration.has_required_mappings:
+        raise ValueError("resolved TaskNotes mappings are incomplete")
+    configuration = _tasknotes_configuration_with_nested_archive_exclusion(configuration)
+    return configuration, _tasknotes_mappings_preset(configuration.mappings, timezone)
+
+
+@router.post("/tasknotes")
+async def create_tasknotes_source(request: Request) -> Response:
+    denied = _tasknotes_write_guard(request)
+    if denied is not None:
+        return denied
+    body = await _tasknotes_request_body(request)
+    payload = _tasknotes_json_body(body) if body is not None else None
+    if payload is None:
+        return _error("configuration_invalid", 422)
+    integration_id = f"tasknotes-{uuid.uuid4().hex}"
+    try:
+        configuration, preset_version = _tasknotes_create_configuration(
+            payload,
+            source_key=integration_id,
+            timezone=request.app.state.config.timezone,
+        )
+        stored = await run_in_threadpool(
+            request.app.state.store.create_tasknotes_configuration,
+            integration_id,
+            configuration,
+            preset_version=preset_version,
+        )
+    except ValidationError:
+        return _error("configuration_invalid", 422)
+    except ValueError:
+        return _error("configuration_invalid", 422)
+    except TaskNotesRootConflict:
+        return _error("tasknotes_roots_overlap", 409)
+    except TaskNotesSourceLimitReached:
+        return _error("tasknotes_source_limit", 409)
+    except Exception:
+        logger.warning("TaskNotes source could not be created")
+        return _error("tasknotes_configuration_unavailable", 503)
+    return _tasknotes_status_response(
+        request, stored, _tasknotes_csrf_token(request)
+    )
+
+
+@router.patch("/tasknotes/{integration_id:path}")
+async def update_tasknotes_source(request: Request, integration_id: str) -> Response:
+    denied = _tasknotes_write_guard(request)
+    if denied is not None:
+        return denied
+    body = await _tasknotes_request_body(request)
+    payload = _tasknotes_json_body(body) if body is not None else None
+    if payload is None or set(payload) - {
+        "revision",
+        "enabled",
+        "task_root",
+        "dependency_archive_root",
+        "dependency_archive_prefix",
+        "archive_relative_path",
+        "excluded_relative_paths",
+        "display_name",
+        "vault_name",
+        "source_relative_prefix",
+        "installed_version",
+        "mappings",
+        "reset_mappings",
+    }:
+        return _error("configuration_invalid", 422)
+    revision = payload.get("revision")
+    if not isinstance(revision, int) or isinstance(revision, bool) or revision < 1:
+        return _error("configuration_invalid", 422)
+    stored = await run_in_threadpool(
+        request.app.state.store.tasknotes_configuration, integration_id
+    )
+    if stored is None:
+        return _error("tasknotes_source_not_found", 404)
+    reset = payload.get("reset_mappings", False)
+    if not isinstance(reset, bool) or (reset and "mappings" in payload):
+        return _error("configuration_invalid", 422)
+    values = stored.configuration.model_dump()
+    for field in (
+        "enabled",
+        "task_root",
+        "dependency_archive_root",
+        "dependency_archive_prefix",
+        "archive_relative_path",
+        "excluded_relative_paths",
+        "display_name",
+        "vault_name",
+        "source_relative_prefix",
+        "installed_version",
+    ):
+        if field in payload:
+            values[field] = payload[field]
+    if reset:
+        mappings = tasknotes_v1_mappings(
+            request.app.state.config.timezone or "Europe/Warsaw"
+        )
+        values["mappings"] = mappings.model_dump()
+        preset_version = TASKNOTES_PRESET_VERSION
+    elif "mappings" in payload:
+        if not isinstance(payload["mappings"], dict):
+            return _error("configuration_invalid", 422)
+        current_mappings = stored.configuration.mappings.model_dump()
+        merged_mappings = {**current_mappings, **payload["mappings"]}
+        try:
+            mappings = TaskNotesMappings.model_validate(merged_mappings)
+        except ValidationError:
+            return _error("configuration_invalid", 422)
+        values["mappings"] = mappings.model_dump()
+        preset_version = _tasknotes_mappings_preset(
+            mappings, request.app.state.config.timezone
+        )
+    else:
+        preset_version = stored.preset_version
+    try:
+        configuration = TaskNotesConfiguration.model_validate(values)
+        if not configuration.has_required_mappings:
+            return _error("configuration_invalid", 422)
+        configuration = _tasknotes_configuration_with_nested_archive_exclusion(
+            configuration,
+            previous=stored.configuration,
+            preserve_previous_exclusions=(
+                "excluded_relative_paths" in payload
+                and payload["excluded_relative_paths"]
+                != stored.configuration.excluded_relative_paths
+            ),
+        )
+        updated = await run_in_threadpool(
+            request.app.state.store.save_tasknotes_configuration,
+            integration_id,
+            configuration,
+            expected_revision=revision,
+            preset_version=preset_version,
+        )
+    except ValidationError:
+        return _error("configuration_invalid", 422)
+    except ValueError:
+        return _error("configuration_invalid", 422)
+    except TaskNotesRevisionConflict:
+        return _error("tasknotes_revision_conflict", 409)
+    except TaskNotesRootConflict:
+        return _error("tasknotes_roots_overlap", 409)
+    except KeyError:
+        return _error("tasknotes_source_not_found", 404)
+    except Exception:
+        logger.warning("TaskNotes source could not be updated")
+        return _error("tasknotes_configuration_unavailable", 503)
+    return _tasknotes_status_response(
+        request, updated, _tasknotes_csrf_token(request)
     )

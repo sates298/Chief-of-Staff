@@ -17,7 +17,11 @@ from app.domain.common import DateValue, SourcePhase, SourceState, entity_id
 from app.domain.tasknotes import TaskNotesConfiguration
 from app.domain.tasks import TaskPriority, TaskStatus
 from app.integrations.tasknotes.reader import TaskNotesReader
-from app.integrations.tasknotes.service import TaskNotesSync
+from app.integrations.tasknotes.service import (
+    TaskNotesSync,
+    _docker_mount_readonly,
+    inspect_tasknotes_source,
+)
 from app.persistence.sqlite import SQLiteStore
 
 
@@ -121,6 +125,45 @@ class TaskNotesTests(unittest.TestCase):
         path.write_text(self.document(**values), encoding="utf-8")
         return path
 
+    def create_source(
+        self,
+        store: SQLiteStore,
+        configuration: TaskNotesConfiguration,
+        integration_id: str,
+    ):
+        configured = configuration.model_copy(update={"source_key": integration_id})
+        return store.create_tasknotes_configuration(
+            integration_id,
+            configured,
+            preset_version="custom",
+            updated_at=NOW,
+        )
+
+    def scan_result(self, stored, observed_at: datetime) -> dict[str, object]:
+        archive_root = (
+            Path(stored.configuration.dependency_archive_root)
+            if stored.configuration.dependency_archive_root is not None
+            else None
+        )
+        scan = self.reader.read(
+            stored.configuration,
+            scope_id=stored.scope_id,
+            namespace=stored.namespace,
+            observed_at=observed_at,
+            dependency_archive_root=archive_root,
+        )
+        return {
+            "ready": True,
+            "complete": scan.complete,
+            "diagnostics": list(scan.diagnostics),
+            "observed_at": scan.observed_at.isoformat(),
+            "tasks": [task.model_dump(mode="json") for task in scan.tasks],
+            "projects": [project.model_dump(mode="json") for project in scan.projects],
+            "project_mappings": [
+                mapping.model_dump(mode="json") for mapping in scan.project_mappings
+            ],
+        }
+
     def test_explicit_mapping_reads_metadata_body_project_and_safe_source_link(self) -> None:
         self.write_task("Inbox/plan.md")
         (self.root / "Archive").mkdir()
@@ -155,6 +198,96 @@ class TaskNotesTests(unittest.TestCase):
             "vault=Synthetic%20Vault&file=Tasks%2FInbox%2Fplan.md",
         )
 
+
+    def test_unknown_navigation_prefix_keeps_qualified_and_relative_project_cache_ids_distinct(self) -> None:
+        self.write_task("qualified.md")
+        self.write_task("relative.md")
+        for filename, project_target in (
+            ("qualified.md", "[[Work/Project]]"),
+            ("relative.md", "[Project](Work/Project)"),
+        ):
+            path = self.root / filename
+            path.write_text(
+                path.read_text(encoding="utf-8").replace(
+                    'project: "[[Project Alpha]]"',
+                    f'project: "{project_target}"',
+                ),
+                encoding="utf-8",
+            )
+
+        def scan_and_cache(prefix: str | None, suffix: str):
+            database = Path(self.temporary.name) / f"project-{suffix}.sqlite3"
+            store = SQLiteStore(database)
+            store.initialize()
+            configuration = self.configuration(
+                self.root, source_relative_prefix=prefix
+            )
+            stored = self.create_source(
+                store, configuration, f"project-identity-{suffix}"
+            )
+            scan = self.reader.read(
+                stored.configuration,
+                scope_id=stored.scope_id,
+                namespace=stored.namespace,
+                observed_at=NOW,
+            )
+            self.assertTrue(scan.complete, scan.diagnostics)
+            state = SourceState(
+                connection_id=f"tasknotes:{stored.configuration.source_key}",
+                account_id=stored.configuration.source_key,
+                capability="tasks",
+                scope=stored.scope_id,
+                phase=SourcePhase.READY,
+                last_attempt_at=NOW,
+                last_success_at=NOW,
+            )
+            store.reconcile_tasks(
+                scan.tasks,
+                scan.projects,
+                scan.project_mappings,
+                [state],
+                account_id=stored.configuration.source_key,
+                namespace=stored.namespace,
+                scope=stored.scope_id,
+                complete=True,
+                tasknotes_integration_id=stored.integration_id,
+                tasknotes_revision=stored.revision,
+                require_current_tasknotes_scope=True,
+            )
+            return store, scan, store.read_snapshot(NOW)
+
+        unknown_store, unknown_scan, unknown_snapshot = scan_and_cache(
+            None, "unknown"
+        )
+        self.assertEqual(
+            {mapping.external_ref for mapping in unknown_scan.project_mappings},
+            {"vault:Work/Project", "path:Work/Project"},
+        )
+        unknown_tasks = {
+            task.source.external_id: task for task in unknown_snapshot.tasks.items
+        }
+        self.assertNotEqual(
+            unknown_tasks["qualified.md"].project_id,
+            unknown_tasks["relative.md"].project_id,
+        )
+        self.assertEqual(len(unknown_snapshot.projects), 2)
+        for task in unknown_snapshot.tasks.items:
+            detail = unknown_store.read_task_detail(task.id, NOW)
+            assert detail is not None
+            self.assertEqual(detail.project.id, task.project_id)
+
+        for prefix, suffix in (("", "known-empty"), ("Tasks", "known-prefix")):
+            _, scan, snapshot = scan_and_cache(prefix, suffix)
+            self.assertEqual(
+                {mapping.external_ref for mapping in scan.project_mappings},
+                {"path:Work/Project"},
+            )
+            tasks = {task.source.external_id: task for task in snapshot.tasks.items}
+            self.assertEqual(
+                tasks["qualified.md"].project_id,
+                tasks["relative.md"].project_id,
+            )
+            self.assertEqual(len(snapshot.projects), 1)
     def test_explicit_null_priority_preserves_the_source_value(self) -> None:
         mappings = self.mappings()
         mappings["priority_values"] = {**mappings["priority_values"], "none": None}
@@ -505,6 +638,55 @@ class TaskNotesTests(unittest.TestCase):
         self.assertFalse(unknown.complete)
         self.assertIn("dependency_status_unknown", unknown.diagnostics)
 
+    def test_archive_root_without_prefix_allows_only_safe_unqualified_lookup(self) -> None:
+        archive_root = Path(self.temporary.name) / "archive"
+        archive_root.mkdir()
+        (archive_root / "Done.md").write_text(
+            "---\ntype: task\nstatus: Done\n---\n",
+            encoding="utf-8",
+        )
+        self.write_task(
+            "Inbox/plan.md",
+            dependencies='[{uid: "[[Done]]", reltype: FINISHTOSTART}]',
+        )
+        configuration = self.configuration(
+            self.root,
+            dependency_archive_root=str(archive_root),
+            dependency_archive_prefix=None,
+        )
+
+        unqualified = self.reader.read(
+            configuration, scope_id="scope-archive-root-only", observed_at=NOW
+        )
+        self.assertTrue(unqualified.complete, unqualified.diagnostics)
+        self.assertFalse(unqualified.tasks[0].blocked)
+
+        self.write_task(
+            "Inbox/plan.md",
+            dependencies='[{uid: "[[Archive/Done]]", reltype: FINISHTOSTART}]',
+        )
+        qualified = self.reader.read(
+            configuration, scope_id="scope-archive-root-qualified", observed_at=NOW
+        )
+        self.assertFalse(qualified.complete)
+        self.assertIn("dependency_out_of_scope", qualified.diagnostics)
+
+    def test_known_empty_prefix_keeps_task_relative_dependency_path(self) -> None:
+        self.write_task("Blocker.md", status="Done")
+        self.write_task(
+            "Inbox/plan.md",
+            dependencies='[{uid: "[[../Blocker]]", reltype: FINISHTOSTART}]',
+        )
+        configuration = self.configuration(self.root, source_relative_prefix="")
+
+        scan = self.reader.read(
+            configuration, scope_id="scope-known-empty-prefix", observed_at=NOW
+        )
+
+        self.assertTrue(scan.complete, scan.diagnostics)
+        plan = next(task for task in scan.tasks if task.source.external_id == "plan.md")
+        self.assertFalse(plan.blocked)
+
     def test_archive_tag_recognition_does_not_read_body_for_task_marker(self) -> None:
         archive_root = Path(self.temporary.name) / "archive"
         archive_root.mkdir()
@@ -730,10 +912,15 @@ class TaskNotesTests(unittest.TestCase):
         self.assertFalse(scan.complete)
         self.assertIn("dependency_archive_changed", scan.diagnostics)
 
-    def test_archive_configuration_requires_both_safe_paths(self) -> None:
+    def test_archive_configuration_allows_an_optional_prefix(self) -> None:
         archive_root = str(Path(self.temporary.name) / "archive")
+        root_only = self.configuration(
+            self.root, dependency_archive_root=archive_root
+        )
+        self.assertEqual(root_only.dependency_archive_root, archive_root)
+        self.assertIsNone(root_only.dependency_archive_prefix)
         with self.assertRaises(ValidationError):
-            self.configuration(self.root, dependency_archive_root=archive_root)
+            self.configuration(self.root, dependency_archive_prefix="Archive")
         with self.assertRaises(ValidationError):
             self.configuration(
                 self.root,
@@ -741,78 +928,127 @@ class TaskNotesTests(unittest.TestCase):
                 dependency_archive_prefix="../outside",
             )
 
-    def test_docker_source_root_is_translated_before_reconciliation(self) -> None:
-        self.write_task("Inbox/plan.md", dependencies='[{uid: "[[Archive/done]]"}]')
-        archive_root = Path(self.temporary.name) / "archive-lookups"
-        archive_root.mkdir()
-        (archive_root / "done.md").write_text(
-            "---\ntype: task\nstatus: Done\n---\nArchived body must not be cached.",
-            encoding="utf-8",
+    def test_mountinfo_with_unicode_source_paths_preserves_readonly_detection(self) -> None:
+        mountinfo = (
+            "36 25 0:10 /private/tmp/Tasks-Ω /run/tasknotes/manifest.json "
+            "ro,nosuid,nodev,relatime - fuse.fake /run/host_mark/private rw,fakeowner\n"
         )
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8") as fixture:
+            fixture.write(mountinfo)
+            fixture.flush()
+            fixture_path = Path(fixture.name)
+            original_read_text = Path.read_text
+
+            def read_mountinfo(path: Path, *args, **kwargs) -> str:
+                if path == Path("/proc/self/mountinfo"):
+                    path = fixture_path
+                return original_read_text(path, *args, **kwargs)
+
+            with patch.object(Path, "read_text", new=read_mountinfo):
+                self.assertTrue(
+                    _docker_mount_readonly(Path("/run/tasknotes/manifest.json"))
+                )
+
+    def test_docker_source_access_uses_private_manifest_mount_paths(self) -> None:
         host_root = Path(self.temporary.name) / "host-only-tasks"
         host_archive = Path(self.temporary.name) / "host-only-archive"
-        database = Path(self.temporary.name) / "docker-paths.sqlite3"
-        store = SQLiteStore(database)
-        store.initialize()
-        store.save_tasknotes_configuration(self.configuration(
+        host_root.mkdir()
+        host_archive.mkdir()
+        token = "0123456789abcdef0123456789abcdef"
+        manifest = Path(self.temporary.name) / "manifest.json"
+        manifest.write_text(
+            '{"version":1,"sources":[{"task_root":'
+            f'"{host_root}","task_path":"/sources/{token}/tasks",'
+            f'"archive_root":"{host_archive}",'
+            f'"archive_path":"/sources/{token}/archive"}}]}}',
+            encoding="utf-8",
+        )
+        manifest.chmod(0o600)
+        configuration = self.configuration(
             host_root,
+            source_key="tasknotes-manifest",
             dependency_archive_root=str(host_archive),
             dependency_archive_prefix="Archive",
-        ))
-        sync = TaskNotesSync(store, AppConfig(
-            sqlite_path=database,
-            tasknotes_runtime="docker",
-            tasknotes_mounted_host_path=host_root,
-            tasknotes_mounted_archive_host_path=host_archive,
-        ))
+        )
 
-        with patch("app.integrations.tasknotes.service.inspect_tasknotes_source") as inspect:
-            inspect.return_value.readiness = "ready"
-            inspect.return_value.root = self.root
-            inspect.return_value.archive_root = archive_root
-            asyncio.run(sync.sync_once())
+        with (
+            patch("app.integrations.tasknotes.service._docker_mount_readonly", return_value=True),
+            patch("app.integrations.tasknotes.service._accessible_root", return_value=True),
+        ):
+            access = inspect_tasknotes_source(
+                configuration, runtime="docker", mount_manifest=manifest
+            )
+            self.assertEqual(access.readiness, "ready")
+            self.assertEqual(access.mount_status, "mounted")
+            self.assertEqual(access.root, Path(f"/sources/{token}/tasks"))
+            self.assertEqual(access.archive_root, Path(f"/sources/{token}/archive"))
 
-        snapshot = store.read_snapshot(datetime.now(UTC))
-        self.assertEqual(len(snapshot.tasks.items), 1)
-        task = snapshot.tasks.items[0]
-        self.assertEqual(task.title, "Review proposal")
-        self.assertFalse(task.blocked)
-        detail = store.read_task_detail(task.id, datetime.now(UTC))
-        self.assertIsNotNone(detail)
-        assert detail is not None
-        self.assertEqual(detail.description, "Synthetic task body.")
+            wrong_root = configuration.model_copy(
+                update={"task_root": str(Path(self.temporary.name) / "other-root")}
+            )
+            mismatch = inspect_tasknotes_source(
+                wrong_root, runtime="docker", mount_manifest=manifest
+            )
+            self.assertEqual(mismatch.readiness, "mount_mismatch")
 
     def test_archive_configuration_changes_keep_selected_inbox_cache_on_failure(self) -> None:
         self.write_task("Inbox/plan.md")
         database = Path(self.temporary.name) / "archive-failure.sqlite3"
         store = SQLiteStore(database)
         store.initialize()
-        initial = self.configuration(self.root)
-        stored = store.save_tasknotes_configuration(initial, NOW)
-        sync = TaskNotesSync(store, AppConfig(sqlite_path=database, tasknotes_runtime="host"))
-
-        asyncio.run(sync.sync_once())
-        initial_state = store.task_source_states("fixture-source", stored.scope_id, NOW)[0]
-        task_id = store.read_snapshot(NOW).tasks.items[0].id
-
-        changed = self.configuration(
-            self.root,
-            dependency_archive_root=str(Path(self.temporary.name) / "missing-archive"),
-            dependency_archive_prefix="Archive",
+        integration_id = "tasknotes-archive-source"
+        stored = self.create_source(
+            store, self.configuration(self.root), integration_id
         )
-        updated = store.save_tasknotes_configuration(changed, datetime.now(UTC))
-        self.assertEqual(updated.scope_id, stored.scope_id)
-        asyncio.run(sync.sync_once())
+        sync = TaskNotesSync(
+            store, AppConfig(sqlite_path=database, tasknotes_runtime="host")
+        )
 
-        failed = store.task_source_states("fixture-source", stored.scope_id, datetime.now(UTC))[0]
-        detail = store.read_task_detail(task_id, datetime.now(UTC))
+        async def scan(source, attempted_at):
+            archive = source.configuration.dependency_archive_root
+            if archive is not None and not Path(archive).is_dir():
+                return {
+                    "ready": False,
+                    "error_code": "dependency_archive_unavailable",
+                }
+            return self.scan_result(source, attempted_at)
+
+        with patch.object(sync, "_scan", new=scan):
+            asyncio.run(sync.sync_once(integration_id))
+            initial_state = store.task_source_states(
+                integration_id, stored.scope_id, NOW
+            )[0]
+            task_id = store.read_snapshot(NOW).tasks.items[0].id
+            changed = stored.configuration.model_copy(
+                update={
+                    "dependency_archive_root": str(
+                        Path(self.temporary.name) / "missing-archive"
+                    ),
+                    "dependency_archive_prefix": "Archive",
+                }
+            )
+            updated = store.save_tasknotes_configuration(
+                integration_id,
+                changed,
+                expected_revision=stored.revision,
+                preset_version="custom",
+                updated_at=NOW,
+            )
+            self.assertEqual(updated.scope_id, stored.scope_id)
+            asyncio.run(sync.sync_once(integration_id))
+
+        failed = store.task_source_states(
+            integration_id, stored.scope_id, NOW
+        )[0]
+        detail = store.read_task_detail(task_id, NOW)
         self.assertEqual(failed.phase, SourcePhase.ERROR)
         self.assertTrue(failed.stale)
         self.assertEqual(failed.last_success_at, initial_state.last_success_at)
         self.assertIsNotNone(detail)
         assert detail is not None
         self.assertEqual(detail.description, "Synthetic task body.")
-        self.assertEqual(len(store.read_snapshot(datetime.now(UTC)).tasks.items), 1)
+        self.assertEqual(len(store.read_snapshot(NOW).tasks.items), 1)
+
 
     def test_duplicate_task_filenames_are_not_reconciled_as_complete(self) -> None:
         self.write_task("Inbox/task.md")
@@ -844,80 +1080,111 @@ class TaskNotesTests(unittest.TestCase):
         self.assertTrue(task.blocked)
         self.assertEqual(task.status, TaskStatus.DONE)
 
-    def test_failed_mapping_refresh_keeps_stale_cache_and_selection_scope(self) -> None:
+    def test_mapping_failures_preserve_cache_and_source_reselection_isolated(self) -> None:
         self.write_task("Inbox/plan.md")
-        database = Path(self.temporary.name) / "brief.sqlite3"
+        database = Path(self.temporary.name) / "multi-source.sqlite3"
         store = SQLiteStore(database)
         store.initialize()
-        initial_configuration = self.configuration(self.root)
-        stored = store.save_tasknotes_configuration(initial_configuration, NOW)
+        integration_id = "tasknotes-selection"
+        initial_configuration = self.configuration(
+            self.root, source_key=integration_id
+        )
+        stored = self.create_source(store, initial_configuration, integration_id)
         sync = TaskNotesSync(
-            store,
-            AppConfig(sqlite_path=database, tasknotes_runtime="host"),
+            store, AppConfig(sqlite_path=database, tasknotes_runtime="host")
         )
 
-        asyncio.run(sync.sync_once())
-        snapshot = store.read_snapshot(datetime.now(UTC))
-        self.assertEqual(len(snapshot.tasks.items), 1)
-        task_id = snapshot.tasks.items[0].id
-        first_detail = store.read_task_detail(task_id, datetime.now(UTC))
-        assert first_detail is not None
-        self.assertEqual(first_detail.description, "Synthetic task body.")
-        initial_state = store.task_source_states("fixture-source", stored.scope_id, datetime.now(UTC))[0]
-        self.assertEqual(initial_state.phase, SourcePhase.READY)
+        async def scan(source, attempted_at):
+            return self.scan_result(source, attempted_at)
 
-        attempted_at = datetime.now(UTC)
-        self.assertTrue(asyncio.run(sync._save_pending(stored, attempted_at)))
-        still_ready = store.task_source_states("fixture-source", stored.scope_id, attempted_at)[0]
-        self.assertEqual(still_ready.phase, SourcePhase.READY)
-        self.assertFalse(still_ready.stale)
+        with patch.object(sync, "_scan", new=scan):
+            asyncio.run(sync.sync_once(integration_id))
+            task_id = store.read_snapshot(NOW).tasks.items[0].id
+            initial_state = store.task_source_states(
+                integration_id, stored.scope_id, NOW
+            )[0]
+            self.assertEqual(initial_state.phase, SourcePhase.READY)
 
-        broken_mappings = self.mappings()
-        broken_mappings["status_property"] = "unmapped_status"
-        edited_configuration = self.configuration(
-            self.root,
-            mappings=broken_mappings,
-            installed_version="updated-fixture",
-            source_relative_prefix="Renamed/Tasks",
-        )
-        edited = store.save_tasknotes_configuration(edited_configuration, datetime.now(UTC))
-        self.assertEqual(edited.scope_id, stored.scope_id)
-        asyncio.run(sync.sync_once())
+            broken_mappings = self.mappings()
+            broken_mappings["status_property"] = "unmapped_status"
+            edited_configuration = self.configuration(
+                self.root,
+                source_key=integration_id,
+                mappings=broken_mappings,
+                installed_version="updated-fixture",
+                source_relative_prefix="Renamed/Tasks",
+            )
+            edited = store.save_tasknotes_configuration(
+                integration_id,
+                edited_configuration,
+                expected_revision=stored.revision,
+                preset_version="custom",
+                updated_at=NOW,
+            )
+            self.assertEqual(edited.scope_id, stored.scope_id)
+            asyncio.run(sync.sync_once(integration_id))
 
-        failed_state = store.task_source_states("fixture-source", stored.scope_id, datetime.now(UTC))[0]
-        self.assertEqual(failed_state.phase, SourcePhase.ERROR)
-        self.assertEqual(failed_state.error_code, "missing_task_status")
-        self.assertEqual(failed_state.last_success_at, initial_state.last_success_at)
-        self.assertTrue(failed_state.stale)
-        stale_detail = store.read_task_detail(task_id, datetime.now(UTC))
-        assert stale_detail is not None
-        self.assertEqual(stale_detail.description, "Synthetic task body.")
-        self.assertEqual(stale_detail.task.source_status, "Doing")
+            failed_state = store.task_source_states(
+                integration_id, stored.scope_id, NOW
+            )[0]
+            self.assertEqual(failed_state.phase, SourcePhase.ERROR)
+            self.assertEqual(failed_state.error_code, "missing_task_status")
+            self.assertEqual(failed_state.last_success_at, initial_state.last_success_at)
+            self.assertTrue(failed_state.stale)
+            stale_detail = store.read_task_detail(task_id, NOW)
+            assert stale_detail is not None
+            self.assertEqual(stale_detail.description, "Synthetic task body.")
+            self.assertEqual(stale_detail.task.source_status, "Doing")
 
-        other_root = Path(self.temporary.name) / "other-tasks"
-        other_root.mkdir()
-        other_configuration = self.configuration(other_root)
-        other_scope = store.save_tasknotes_configuration(other_configuration, datetime.now(UTC))
-        self.assertNotEqual(other_scope.scope_id, stored.scope_id)
-        hidden_state = store.task_source_states("fixture-source", stored.scope_id, datetime.now(UTC))[0]
-        self.assertEqual(hidden_state.phase, SourcePhase.DISABLED)
-        self.assertIsNone(store.read_task_detail(task_id, datetime.now(UTC)))
+            other_root = Path(self.temporary.name) / "other-tasks"
+            other_root.mkdir()
+            (other_root / "second.md").write_text(
+                self.document(title="Second synthetic task"), encoding="utf-8"
+            )
+            other_configuration = self.configuration(
+                other_root, source_key=integration_id
+            )
+            other = store.save_tasknotes_configuration(
+                integration_id,
+                other_configuration,
+                expected_revision=edited.revision,
+                preset_version="custom",
+                updated_at=NOW,
+            )
+            self.assertNotEqual(other.scope_id, stored.scope_id)
+            hidden_state = store.task_source_states(
+                integration_id, stored.scope_id, NOW
+            )[0]
+            self.assertEqual(hidden_state.phase, SourcePhase.DISABLED)
+            self.assertIsNone(store.read_task_detail(task_id, NOW))
 
-        reselected = store.save_tasknotes_configuration(initial_configuration, datetime.now(UTC))
-        self.assertEqual(reselected.scope_id, stored.scope_id)
-        asyncio.run(sync.sync_once())
-        recovered = store.read_task_detail(task_id, datetime.now(UTC))
-        assert recovered is not None
-        self.assertEqual(recovered.description, "Synthetic task body.")
-        self.assertEqual(recovered.source_state.phase, SourcePhase.READY)
+            reselected = store.save_tasknotes_configuration(
+                integration_id,
+                initial_configuration,
+                expected_revision=other.revision,
+                preset_version="custom",
+                updated_at=NOW,
+            )
+            self.assertEqual(reselected.scope_id, stored.scope_id)
+            asyncio.run(sync.sync_once(integration_id))
+            recovered = store.read_task_detail(task_id, NOW)
+            assert recovered is not None
+            self.assertEqual(recovered.description, "Synthetic task body.")
+            self.assertEqual(recovered.source_state.phase, SourcePhase.READY)
 
-    def test_scan_committed_after_deselection_does_not_reactivate_old_scope(self) -> None:
+    def test_revision_change_rejects_a_previously_started_scan_commit(self) -> None:
         self.write_task("Inbox/plan.md")
-        store = SQLiteStore(Path(self.temporary.name) / "deselect.sqlite3")
+        store = SQLiteStore(Path(self.temporary.name) / "revision-guard.sqlite3")
         store.initialize()
-        selected = store.save_tasknotes_configuration(self.configuration(self.root), NOW)
+        integration_id = "tasknotes-revision"
+        selected = self.create_source(
+            store, self.configuration(self.root), integration_id
+        )
         scan = self.reader.read(
-            self.configuration(self.root), scope_id=selected.scope_id, observed_at=NOW
+            selected.configuration,
+            scope_id=selected.scope_id,
+            namespace=selected.namespace,
+            observed_at=NOW,
         )
         self.assertTrue(scan.complete, scan.diagnostics)
 
@@ -928,8 +1195,8 @@ class TaskNotesTests(unittest.TestCase):
                 scan.project_mappings,
                 [
                     SourceState(
-                        connection_id="tasknotes:fixture-source",
-                        account_id="fixture-source",
+                        connection_id=f"tasknotes:{integration_id}",
+                        account_id=integration_id,
                         capability="tasks",
                         scope=selected.scope_id,
                         phase=SourcePhase.READY,
@@ -937,29 +1204,170 @@ class TaskNotesTests(unittest.TestCase):
                         last_success_at=NOW,
                     )
                 ],
-                account_id="fixture-source",
-                namespace="tasknotes",
+                account_id=integration_id,
+                namespace=selected.namespace,
                 scope=selected.scope_id,
                 complete=True,
+                tasknotes_integration_id=integration_id,
+                tasknotes_revision=selected.revision,
                 require_current_tasknotes_scope=True,
             )
 
         self.assertTrue(commit_scan())
         self.assertEqual(len(store.read_snapshot(NOW).tasks.items), 1)
         deselected = store.save_tasknotes_configuration(
-            self.configuration(self.root, excluded_relative_paths=["Templates", "Inbox"]),
-            NOW,
+            integration_id,
+            self.configuration(
+                self.root,
+                source_key=integration_id,
+                excluded_relative_paths=["Templates", "Inbox"],
+            ),
+            expected_revision=selected.revision,
+            preset_version="custom",
+            updated_at=NOW,
         )
         self.assertNotEqual(deselected.scope_id, selected.scope_id)
-
-        # A scan that started before the deselection commits afterwards.
         self.assertFalse(commit_scan())
-
         self.assertEqual(store.read_snapshot(NOW).tasks.items, [])
         self.assertEqual(
-            [state.phase for state in store.task_source_states("fixture-source", selected.scope_id, NOW)],
+            [
+                state.phase
+                for state in store.task_source_states(
+                    integration_id, selected.scope_id, NOW
+                )
+            ],
             [SourcePhase.DISABLED],
         )
+
+    def test_independent_sources_progress_while_one_reader_is_slow(self) -> None:
+        self.write_task("Inbox/first.md", title="First synthetic task")
+        second_root = Path(self.temporary.name) / "second-source"
+        second_root.mkdir()
+        (second_root / "second.md").write_text(
+            self.document(title="Second synthetic task"), encoding="utf-8"
+        )
+        database = Path(self.temporary.name) / "parallel-sources.sqlite3"
+        store = SQLiteStore(database)
+        store.initialize()
+        first_id, second_id = "tasknotes-first", "tasknotes-second"
+        first = self.create_source(
+            store, self.configuration(self.root), first_id
+        )
+        second = self.create_source(
+            store, self.configuration(second_root), second_id
+        )
+        sync = TaskNotesSync(
+            store, AppConfig(sqlite_path=database, tasknotes_runtime="host")
+        )
+
+        async def exercise() -> None:
+            first_started = asyncio.Event()
+            second_finished = asyncio.Event()
+            release_first = asyncio.Event()
+
+            async def scan(source, attempted_at):
+                if source.integration_id == first_id:
+                    first_started.set()
+                    await release_first.wait()
+                else:
+                    second_finished.set()
+                return self.scan_result(source, attempted_at)
+
+            with patch.object(sync, "_scan", new=scan):
+                refresh = asyncio.create_task(sync.sync_once())
+                try:
+                    await asyncio.wait_for(
+                        asyncio.gather(
+                            first_started.wait(), second_finished.wait()
+                        ),
+                        timeout=2,
+                    )
+                    deadline = asyncio.get_running_loop().time() + 2.0
+                    while True:
+                        second_state = store.task_source_states(
+                            second_id, second.scope_id, NOW
+                        )[0]
+                        if second_state.phase is SourcePhase.READY:
+                            break
+                        if asyncio.get_running_loop().time() >= deadline:
+                            self.fail("the healthy peer did not reach ready while the first scan was blocked")
+                        await asyncio.sleep(0.01)
+                    self.assertFalse(refresh.done())
+                finally:
+                    release_first.set()
+                    await asyncio.gather(refresh, return_exceptions=True)
+
+        asyncio.run(exercise())
+    def test_configuration_revision_and_disable_cancel_in_flight_reader(self) -> None:
+        self.write_task("Inbox/plan.md")
+        database = Path(self.temporary.name) / "cancel-scan.sqlite3"
+        store = SQLiteStore(database)
+        store.initialize()
+        integration_id = "tasknotes-cancel"
+        selected = self.create_source(
+            store, self.configuration(self.root), integration_id
+        )
+        sync = TaskNotesSync(
+            store,
+            AppConfig(sqlite_path=database, tasknotes_runtime="host"),
+            interval_seconds=60,
+        )
+
+        async def exercise() -> None:
+            started: dict[int, asyncio.Event] = {
+                1: asyncio.Event(),
+                2: asyncio.Event(),
+            }
+            cancelled: dict[int, asyncio.Event] = {
+                1: asyncio.Event(),
+                2: asyncio.Event(),
+            }
+
+            async def blocked_scan(source, attempted_at):
+                started[source.revision].set()
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    cancelled[source.revision].set()
+                    raise
+
+            with patch.object(sync, "_scan", new=blocked_scan):
+                await sync.start()
+                try:
+                    await asyncio.wait_for(started[1].wait(), timeout=3)
+                    revised = store.save_tasknotes_configuration(
+                        integration_id,
+                        selected.configuration.model_copy(
+                            update={"display_name": "Updated synthetic label"}
+                        ),
+                        expected_revision=selected.revision,
+                        preset_version="custom",
+                        updated_at=NOW,
+                    )
+                    await asyncio.wait_for(cancelled[1].wait(), timeout=3)
+                    await asyncio.wait_for(started[2].wait(), timeout=3)
+
+                    disabled = store.save_tasknotes_configuration(
+                        integration_id,
+                        revised.configuration.model_copy(update={"enabled": False}),
+                        expected_revision=revised.revision,
+                        preset_version="custom",
+                        updated_at=NOW,
+                    )
+                    await asyncio.wait_for(cancelled[2].wait(), timeout=3)
+                    self.assertEqual(disabled.revision, 3)
+                finally:
+                    await sync.stop()
+
+        asyncio.run(exercise())
+        current = store.tasknotes_configuration(integration_id)
+        assert current is not None
+        self.assertFalse(current.configuration.enabled)
+        self.assertEqual(
+            store.task_source_states(integration_id, selected.scope_id, NOW)[0].phase,
+            SourcePhase.DISABLED,
+        )
+
 
 
 if __name__ == "__main__":

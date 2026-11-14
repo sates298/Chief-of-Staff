@@ -1,6 +1,6 @@
 # Chief of Staff
 
-A read-only Daily Brief over typed SQLite snapshots, combining the opt-in TaskNotes reader and gated Google Calendar acquisition, explicit per-calendar selection, local rules and a compact agenda. The selected Brain TaskNotes inbox has verified mappings, persisted details and read-only acquisition. Calendar content access still requires operator-verified storage/backup and human consent. Google credentials stay encrypted outside SQLite; Gmail acquisition, generated briefings and all source mutations remain unimplemented. The Polish UI keeps sample mode opt-in and saves the selected theme locally.
+A read-only Daily Brief over typed SQLite snapshots, combining independently configured TaskNotes folders and gated Google Calendar acquisition, explicit per-calendar selection, local rules and a compact agenda. The selected Brain TaskNotes inbox has verified mappings, persisted details and read-only acquisition; multi-source implementation is assembled for independent verification, not additional live-source approval. Calendar content access still requires operator-verified storage/backup and human consent. Google credentials stay encrypted outside SQLite; Gmail acquisition, generated briefings and all source mutations remain unimplemented. The Polish UI keeps sample mode opt-in and saves the selected theme locally.
 
 ## Daily Brief layout
 
@@ -30,11 +30,13 @@ docker compose logs
 docker compose down
 ```
 
-Health returns `{"status":"ok"}` for process reachability, independently of source availability. SQLite migrations run on startup; storage read failures return HTTP 503, not an empty success. The base stack needs no OAuth client or encryption key. Supported settings are `COS_SQLITE_PATH`, `COS_TIMEZONE`, `COS_CREDENTIAL_DIRECTORY`, `COS_KEY_HANDOFF_PATH`, `COS_PUBLIC_ORIGIN`, `COS_TASKNOTES_RUNTIME`, `COS_TASKNOTES_MOUNTED_HOST_PATH`, `COS_TASKNOTES_MOUNTED_ARCHIVE_HOST_PATH`, `COS_CALENDAR_DATA_ENABLED`, and `COS_CALENDAR_BACKUP_READY`; unknown `COS_` settings fail fast. Calendar flags default false; backup readiness is an operator attestation, not an audit.
+Health returns `{"status":"ok"}` for process reachability, independently of source availability. SQLite migrations run on startup; storage read failures return HTTP 503, not an empty success. The base stack needs no OAuth client or encryption key. Supported settings are `COS_SQLITE_PATH`, `COS_TIMEZONE`, `COS_CREDENTIAL_DIRECTORY`, `COS_KEY_HANDOFF_PATH`, `COS_PUBLIC_ORIGIN`, `COS_TASKNOTES_RUNTIME`, `COS_TASKNOTES_MOUNT_MANIFEST`, `COS_CALENDAR_DATA_ENABLED`, and `COS_CALENDAR_BACKUP_READY`; unknown `COS_` settings fail fast. Calendar flags default false; backup readiness is an operator attestation, not an audit. The host registration helper uses Python 3 standard-library modules plus Docker Compose v2.
 
 ## Local Google account authorization
 
 Open Integracje at <http://127.0.0.1:8080/integrations>. Verified Google identity and authorization metadata may be stored in SQLite; refresh tokens are encrypted in `cos_credentials`, and access tokens stay in memory. Calendar acquisition requires both Calendar flags and explicit calendar selection after authorization. OAuth alone never establishes a ready source. Bounded scheduled reads populate SQLite; agenda/detail GETs read the cache only. TaskNotes uses its separate opt-in reader and refresh service.
+
+The commands below configure the default source-free Compose project with the Google override. They are not safe replacements for an existing customized project invocation. For a project with TaskNotes or other overrides, preserve its project name, project directory, ordered Compose file list (including the generated TaskNotes override), env files, and exported environment values; pass that same context to host helpers instead of running a partial `docker compose up`.
 
 The opt-in Compose override uses a Google Desktop OAuth client JSON file. It contains a client secret, not an account token; do not commit it:
 
@@ -57,7 +59,7 @@ swift scripts/cos-security.swift init-key
 swift scripts/cos-security.swift unlock
 ```
 
-`init-key` never replaces an existing Keychain item; when the item is absent, it creates one only after a fixed non-root Compose command confirms that the running backend's private credential directory is empty. Any credential or staged file, or an inspection failure, refuses initialization and requires the confirmed reset flow. `unlock` reads only the named item and streams it over stdin to a 0600 handoff file in the backend's 0700 tmpfs. Every published handoff is consumed and unlinked: re-delivering the same cached key is idempotent, while a different key makes the backend unavailable until process restart. The backend caches the key only in memory until restart. After every backend/container restart, explicitly run `swift scripts/cos-security.swift unlock` again. The tmpfs and in-memory copy are cleared by restart. Starting the base stack without the Google override or key continues to serve health and source-free Daily Brief.
+`init-key` never replaces an existing Keychain item; when absent, it creates one only after a fixed non-root Compose command confirms that the running backend's private credential directory is empty. Any credential or staged file, or an inspection failure, refuses initialization and requires the confirmed reset flow. `unlock` reads only the named item and streams it over stdin to a 0600 handoff file in the backend's 0700 tmpfs. Every published handoff is consumed and unlinked; the backend caches the key only in memory until restart. After every backend/container restart, explicitly run `swift scripts/cos-security.swift unlock` again. For a customized project, append its exact `--project-name`, `--project-directory`, ordered repeated `--compose-file` (including TaskNotes' generated override), and repeated `--env-file` arguments, and retain the same exported environment values. `validate-compose-context` runs only `docker compose config -q`; it does not start or change services and does not access Keychain.
 
 Use <http://127.0.0.1:8080/integrations>, not `localhost`, so browser origin, API host checks, and the fixed callback `http://127.0.0.1:8080/api/integrations/google/callback` agree. The desktop OAuth request asks only for `openid`, `email`, `https://www.googleapis.com/auth/calendar.calendarlist.readonly`, and `https://www.googleapis.com/auth/calendar.events.readonly`; no Gmail, profile, or write scopes. Human consent and a user-owned client configuration are required for live validation. A failure after consent may leave a Google permission; CoS warns and does not automatically revoke it because revocation is account-wide for the project and can interrupt other working CoS access. Disconnect removes local credentials even when the vault is locked or the credential is unreadable, and attempts bounded Google revocation only when the token is readable. Unconfirmed revocation leaves a persistent notice and the official Google access-management link.
 
@@ -69,46 +71,50 @@ Stopping Compose with `docker compose down` preserves `cos_data` and `cos_creden
 
 For host-helper smoke checks, use a disposable Compose project/credential volume and a separate Keychain fixture item; never test `init-key` or `reset-key` against the production CoS item. Exercise empty and non-empty/staged vault inspection, unavailable-backend refusal, stop failure with the fixture key unchanged, and a successful isolated reset that starts locked. Backend unit tests use temporary directories only and do not mutate Keychain.
 
-## TaskNotes read-only source
+## TaskNotes read-only sources
 
-TaskNotes configuration and read-only task details are implemented. The local Brain inbox is connected and live-verified with TaskNotes 4.11.1: 19 tasks, tag-based recognition, filename titles, explicit status/priority mappings, and referenced archive status frontmatter only. This verifies the current downloaded source, not all future formats or iCloud failure modes. The base Compose stack has no source mounts; fresh setups must explicitly select and authorize their directories:
+TaskNotes supports up to eight independently configured, read-only folder integrations. The selected Brain inbox remains live-verified with TaskNotes 4.11.1: 19 tasks, tag-based recognition, filename titles, explicit status/priority mappings, and referenced archive status frontmatter only. This evidence describes that source only; no additional real source directory was read for this implementation. The named `tasknotes-v1` defaults are CoS defaults based on the repository's verified custom mapping, not universal TaskNotes plugin defaults. The base Compose stack stays source-free.
+
+Docker folder access is a separate host operation from adding a source in Integracje. The command registers only selected task/archive folders, creates read-only per-folder binds and a private manifest, validates the active Compose project, and recreates only the backend when mounts change:
 
 ```sh
-export TASKNOTES_HOST_PATH="/absolute/path/to/the/selected-task-directory"
-docker compose -f compose.yaml -f compose.tasknotes.yaml config -q
-docker compose -f compose.yaml -f compose.tasknotes.yaml up --build -d
+./scripts/tasknotes-source add "/absolute/path/to/Tasks"
+./scripts/tasknotes-source add "/absolute/path/to/Tasks" --archive "/absolute/path/to/Archive"
+./scripts/tasknotes-source list
+./scripts/tasknotes-source apply
+./scripts/tasknotes-source restore
 ```
 
-In <http://127.0.0.1:8080/integrations>, set `Task root` to the same absolute host path, choose a stable `Source key`, and enter the installed version, archive/excluded relative paths, vault name and source-relative prefix. The UI mapping example uses the supplied verified TaskNotes 4.11.1 property/status/priority facts; `due`/`scheduled` remain unmapped until their date representation is configured explicitly. Leave the source disabled until the selected directory, mappings and non-root read access are verified. Compose bind-mounts only this selected directory read-only at `/source`, with `create_host_path: false`; it does not mount the whole vault or Obsidian configuration.
+Use the first `add` form without an archive when none is needed. Registration does not create a CoS integration; configure the same absolute path separately in Integracje. Repeating an existing task path is idempotent; `--archive` adds/replaces that folder's archive and `--no-archive` removes it. The helper reads no source Markdown, writes no source folder, mounts no common parent or Obsidian configuration, uses `create_host_path: false`, and does not expose a Docker socket to the app. It discovers one running Compose backend from Docker labels; if the project is ambiguous or uses an additional interpolation env file, pass the actual context before the subcommand with `--project-name`, repeated ordered `--compose-file`, optional repeated `--env-file`, and `--project-directory`. It filters recognized obsolete TaskNotes overrides before validating files, validates staged/final Compose configuration, and compares active manifest content plus selected read-only mounts. An unchanged `apply` checks backend health before skipping recreation; a changed configuration waits for health and verifies the active manifest and folder access. Explicit `restore` always force-recreates only the backend from last-known-good configuration, then verifies health and actual manifest/folder access; this host check does not claim per-source TaskNotes readiness. The helper never runs `compose down` or removes volumes.
 
-An optional, separately approved dependency-metadata exception can resolve specific references to archived blockers. Set `dependency_archive_root` to the absolute host directory and `dependency_archive_prefix` to its vault-relative prefix together in Integracje. Host runtime reads only the configured directory; Docker additionally requires a matching `TASKNOTES_ARCHIVE_HOST_PATH` and the dedicated override:
+Backend recreation clears the in-memory Google credential key. If Google access is locked afterward, unlock manually; the helper never reads Keychain or unlocks automatically. The bare command applies only to the default source-free project:
 
 ```sh
-export TASKNOTES_ARCHIVE_HOST_PATH="/absolute/path/to/the/authorized-archive-directory"
-docker compose -f compose.yaml -f compose.tasknotes.yaml -f compose.tasknotes-archive.yaml config -q
-docker compose -f compose.yaml -f compose.tasknotes.yaml -f compose.tasknotes-archive.yaml up --build -d
+swift scripts/cos-security.swift unlock
 ```
 
-The override binds only that directory read-only at `/archive`, with `create_host_path: false`; `COS_TASKNOTES_MOUNTED_ARCHIVE_HOST_PATH` carries the selected host path into the backend for exact-match validation. The base and task-only stacks do not mount the archive. Resolution reads bounded frontmatter only from a referenced file under the configured prefix, or the exact basename of an unresolved unqualified wikilink; the configured TaskNotes tag/property task marker must also be present in that frontmatter before status is trusted. If recognition requires reading a body, the scan fails incomplete instead. It never indexes the archive, reads archived bodies, imports archived tasks/projects, or follows symlinks/traversal outside the root. Missing, ambiguous, unknown, unreadable or changing targets make the scan incomplete and preserve the selected inbox cache/checkpoint. Archive-path configuration changes do not change the selected inbox scope or authorize removal.
+For a customized project, append the exact `--project-name`, `--project-directory`, each ordered `--compose-file`, and each `--env-file` used for that deployment; keep the same exported environment overrides. Include the generated TaskNotes override and Google override when active. Run `swift scripts/cos-security.swift validate-compose-context` with those same arguments first if needed; it only validates Compose, does not start or change services, and does not access Keychain.
 
-The reader retains the complete task body separately from metadata and returns it only from `GET /api/tasks/{task_id}`. `GET /api/daily-brief` remains body-free. Complete same-scope scans reconcile archived/deleted files; failed or incomplete scans preserve cached tasks and bodies. A changed root/selection hides the previous scope without deleting it; reselecting that scope restores its cached view. Mapping/version/source-link/archive metadata edits keep the selection scope. Backups can retain removed bodies until the user deletes those backups.
+The UI creates integrations from a task-folder path and can save a source before Docker access is registered. Missing mounts remain independently visible as access-required; the UI never runs the host command or restarts a service. Host runtime reads selected folders directly. Advanced settings expose effective mappings/reset, optional archive metadata, display labels and navigation context. Navigation links are emitted only when vault and source-relative prefix are explicitly known; no link or vault boundary is fabricated. A blank-but-known vault-root prefix remains distinct from unknown navigation. The default maps `due` as date-or-datetime in the configured application timezone; `scheduled` is not treated as a plan. An archive root may omit its prefix, in which case only safe unqualified basename dependency lookup is allowed. Qualified archive references need an explicit prefix.
 
-Recurrence, duplicate task filenames, multiple project references, unsupported or out-of-scope dependencies, symlinks, unreadable/changing files, and undownloaded iCloud placeholders make a scan incomplete rather than authorizing removal; a configured archive dependency is resolved only by the bounded frontmatter-only rule above. Unknown or unsupported mappings do not establish a complete snapshot. Non-root read-only access, current source mappings, persistence, restart and actual UI are verified for the selected Brain inbox. Real eviction, blocked iCloud reads, changed-file visibility timing and additional deadline/recurrence formats remain unverified.
+Collection/status reads do not start scans and do not return task bodies. Each source keeps its own identity, revision, freshness and failure state; overlapping task roots are rejected. Complete same-scope scans reconcile archived/deleted tasks; failures preserve cached bodies/checkpoints and show stale coverage. A source-root/selection change hides the old scope without deleting it; reselecting restores its cache. `GET /api/daily-brief` remains body-free; complete task details are returned only from `GET /api/tasks/{task_id}` and identify their source integration.
 
-Manual SQLite backup and restore use the stdlib backup API and private files. Create the backup directory once as the backend user, then back up the database:
+The existing private SQLite backup/restore commands remain valid; restore accepts and migrates a previous singleton TaskNotes schema. The examples use the source-free base Compose project. If another override or env-file set is active, include the same project name, ordered Compose files and environment options in every command; do not omit an active Google override when stopping or restarting the stack.
+
+Create the backup directory once as the backend user, then back up the database:
 
 ```sh
-docker compose -f compose.yaml -f compose.tasknotes.yaml exec -T backend mkdir -m 700 /data/backups
-docker compose -f compose.yaml -f compose.tasknotes.yaml exec -T backend python -m app.persistence.backup backup --database /data/daily-brief.sqlite3 --directory /data/backups
+docker compose -f compose.yaml exec -T backend mkdir -m 700 /data/backups
+docker compose -f compose.yaml exec -T backend python -m app.persistence.backup backup --database /data/daily-brief.sqlite3 --directory /data/backups
 ```
 
-Restore only with the backend stopped, into a new file (existing databases are never overwritten), and then point `COS_SQLITE_PATH` at that restored file before starting the stack:
+Restore only with the backend stopped, into a new file (existing databases are never overwritten), and then point `COS_SQLITE_PATH` at that restored file before starting the same Compose project:
 
 ```sh
-docker compose -f compose.yaml -f compose.tasknotes.yaml stop backend
-docker compose -f compose.yaml -f compose.tasknotes.yaml run --rm --no-deps backend python -m app.persistence.backup restore --backup /data/backups/CHOOSE-A-BACKUP-FILE.sqlite3 --database /data/daily-brief-restored.sqlite3 --confirm --backend-stopped
+docker compose -f compose.yaml stop backend
+docker compose -f compose.yaml run --rm --no-deps backend python -m app.persistence.backup restore --backup /data/backups/CHOOSE-A-BACKUP-FILE.sqlite3 --database /data/daily-brief-restored.sqlite3 --confirm --backend-stopped
 export COS_SQLITE_PATH=/data/daily-brief-restored.sqlite3
-docker compose -f compose.yaml -f compose.tasknotes.yaml up -d
+docker compose -f compose.yaml up -d
 ```
 
 Restored source states become stale/pending until the next successful read. SQLite backups do not include the separate encrypted Google credential volume or macOS Keychain; absent credentials require reconnecting. The example backup directory is inside persistent `cos_data`; copy backup files to separate user-managed private storage to protect them from volume deletion, and delete snapshots deliberately when their retained task bodies are no longer needed.
@@ -175,6 +181,7 @@ Start with [shared architecture and contracts](docs/plans/SHARED_CONTRACTS.md), 
 | --- | --- |
 | [Email](docs/plans/EMAIL_PLAN.md) | Canonical messages, Gmail read-only acquisition, relevance and Daily Brief integration |
 | [Tasks](docs/plans/TASK_PLAN.md) | Approved TaskNotes MVP, source discovery, unified task extensions, read-only acquisition, task details, daily groups and verification |
+| [TaskNotes defaults and multiple sources](docs/plans/TASKNOTES_MULTI_SOURCE_PLAN.md) | Assembled path-first setup, editable defaults, isolated integrations and host-side Docker folder registration; integrated verification pending |
 | [Calendars](docs/plans/CALENDAR_PLAN.md) | Calendar/event models, Google acquisition, timeline/conflicts and later iCloud |
 | [Daily Brief](docs/plans/DAILY_BRIEF_PLAN.md) | Implemented API/UI and shared storage foundation, then connected rollout and later analysis |
 

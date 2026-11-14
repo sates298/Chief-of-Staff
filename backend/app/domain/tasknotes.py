@@ -178,6 +178,40 @@ class TaskNotesMappings(StrictModel):
         )
 
 
+TASKNOTES_PRESET_VERSION = "tasknotes-v1"
+
+
+def tasknotes_v1_mappings(timezone: str) -> "TaskNotesMappings":
+    return TaskNotesMappings(
+        task_detection_method="tag",
+        task_tag="task",
+        tags_property="tags",
+        title_mode="filename",
+        status_property="status",
+        status_values={
+            "backlog": "backlog",
+            "to-do": "todo",
+            "in-progress": "in_progress",
+            "done": "done",
+            "blocked": "backlog",
+        },
+        blocked_status_values=["blocked"],
+        completed_status_values=["done"],
+        priority_property="priority",
+        priority_values={"none": None, "low": "low", "normal": "normal", "high": "high"},
+        deadline_property="due",
+        date_mode="date_or_datetime",
+        source_timezone=timezone,
+        project_property="projects",
+        source_created_property="dateCreated",
+        source_updated_property="dateModified",
+        dependencies_property="blockedBy",
+        dependency_mode="unresolved_only",
+        recurrence_property="recurrence",
+        recurrence_mode="reject_nonempty",
+    )
+
+
 class TaskNotesConfiguration(StrictModel):
     enabled: bool = False
     source_key: str | None = None
@@ -189,9 +223,10 @@ class TaskNotesConfiguration(StrictModel):
     vault_name: str | None = None
     source_relative_prefix: str | None = None
     installed_version: str | None = None
+    display_name: str | None = None
     mappings: TaskNotesMappings = Field(default_factory=TaskNotesMappings)
 
-    @field_validator("source_key", "vault_name", "installed_version")
+    @field_validator("source_key", "vault_name", "installed_version", "display_name")
     @classmethod
     def optional_identity_is_bounded(cls, value: str | None) -> str | None:
         if value is not None and (
@@ -300,12 +335,8 @@ class TaskNotesConfiguration(StrictModel):
     def enabled_configuration_has_identity(self) -> "TaskNotesConfiguration":
         if self.enabled and (self.source_key is None or self.task_root is None):
             raise ValueError("enabled TaskNotes configuration requires a source key and task root")
-        if self.source_relative_prefix is not None and self.vault_name is None:
-            raise ValueError("source-link prefix requires a vault name")
-        if (self.dependency_archive_root is None) != (
-            self.dependency_archive_prefix is None
-        ):
-            raise ValueError("dependency archive root and prefix must be configured together")
+        if self.dependency_archive_prefix is not None and self.dependency_archive_root is None:
+            raise ValueError("dependency archive prefix requires an archive root")
         return self
 
     @property
@@ -314,9 +345,11 @@ class TaskNotesConfiguration(StrictModel):
 
 
 class TaskNotesStatus(StrictModel):
-    configuration: TaskNotesConfiguration | None
+    integration_id: str
+    revision: int = Field(ge=1)
+    preset_version: str
+    configuration: TaskNotesConfiguration
     readiness: Literal[
-        "not_configured",
         "disabled",
         "mount_required",
         "mount_mismatch",
@@ -331,7 +364,6 @@ class TaskNotesStatus(StrictModel):
     availability: Availability
     runtime: Literal["host", "docker"]
     mount_status: Literal["not_applicable", "required", "mismatch", "mounted", "unavailable"]
-    mounted_host_path: str | None = None
     last_attempt_at: AwareDatetime | None = None
     last_success_at: AwareDatetime | None = None
     stale: bool = False

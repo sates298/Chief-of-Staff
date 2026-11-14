@@ -1,8 +1,8 @@
 # Roadmap
 
-Updated: 2026-11-12. The source-free Daily Brief, local Google authorization and connected read-only TaskNotes slice are implemented. The selected Brain inbox has verified TaskNotes 4.11.1 mappings, reference-only archive frontmatter, cache/details/backup and actual UI evidence. Real changed-file timing, iCloud failures and additional formats remain open. The Google Calendar MVP is implemented with default-off content gates; live access requires operator-verified storage/backup and user credentials/consent. Gmail, full cross-domain BRIEF-04, later writes and AI remain future work.
+Updated: 2026-11-13. The source-free Daily Brief, local Google authorization and selected read-only TaskNotes slice are implemented. The initial independent @vision multi-source pass failed and remains historical; one implementer correction pass fixed its findings and passed the reachable gates/runtime checks on disposable synthetic data. No second independent pass was run. The Brain inbox remains the only live-verified TaskNotes source; real changed-file timing, iCloud failures and any new-source access remain open. The Google Calendar MVP is implemented with default-off content gates; live access requires operator-verified storage/backup and user credentials/consent. Gmail, full cross-domain BRIEF-04, later writes and AI remain future work.
 
-TaskNotes section 2 is delivered. Authorized discovery verified the 19-task inbox and two archived blockers without reading archive bodies, project bodies or unrelated configuration. Remaining unchecked items are verification gaps, not disconnected-source claims.
+TaskNotes section 2 is delivered. Authorized discovery verified the 19-task inbox and two archived blockers without reading archive bodies, project bodies or unrelated configuration. Multi-source correction evidence is recorded in [verification](VERIFICATION.md); independent re-verification was not repeated, and no additional live source directory was inspected or authorized.
 
 Initial delivery remains read-only and must satisfy the [shared contracts and decision gates](plans/SHARED_CONTRACTS.md). Later actions are product direction, not approval for live writes: revise the relevant contracts, permissions and acceptance criteria before implementation. AI must remain unable to execute mutations.
 
@@ -23,6 +23,15 @@ Initial delivery remains read-only and must satisfy the [shared contracts and de
 - [x] Implement read-only directory acquisition, atomic project/task/body reconciliation, verified scoped cache removals and independent source freshness.
 - [x] Deliver approved Daily Brief groups/counts, clickable full details with source navigation, automatic refresh and independent TaskNotes status in Integracje.
 - [ ] Complete real changed-file one-minute timing, eviction/permission-loss and blocked-I/O checks. Current live import, body privacy, backup, restart and desktop/narrow UI have passed; synthetic failure/removal cases also pass. Follow the [TaskNotes plan](plans/TASK_PLAN.md) and recorded verification limits.
+
+### Defaults and multiple TaskNotes integrations
+
+- [x] Add backend-owned versioned defaults and path-first source setup without requiring a mapping schema.
+- [x] Replace singleton configuration with independently revisioned sources; preserve legacy configuration, cached data and identities.
+- [x] Add a host-side folder-registration command for narrow read-only Docker mounts; no restart button, Docker socket or background app helper.
+- [ ] The initial @vision multi-source pass failed; the single implementer correction pass exercised the reachable synthetic migration, source-isolation, API/UI and deployment-recovery checks documented in [verification](VERIFICATION.md). No second independent pass or additional real-source authorization is claimed.
+
+Implementation and acceptance: [TaskNotes defaults and multiple sources](plans/TASKNOTES_MULTI_SOURCE_PLAN.md). The failed @vision pass remains historical; the corrective evidence is owner-run and not independently reverified. It grants no access to additional real vaults.
 
 ## 3. Google Calendar
 

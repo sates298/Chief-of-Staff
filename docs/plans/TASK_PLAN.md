@@ -1,10 +1,12 @@
 # TaskNotes MVP and task domain implementation plan
 
-Updated: 2026-11-09. Status: requirements approved; implementation plan, not a delivery record. The original TASK-01 canonical model/storage foundation exists; the extensions below, TaskNotes acquisition, grouping, task details and automatic refresh do not. Domain prefix: TASK. Exercised implementation evidence belongs in [verification](../VERIFICATION.md).
+Updated: 2026-11-13. Status: the original TaskNotes slice and defaults/multi-source implementation are assembled. The initial @vision verification failed; one implementer correction pass completed all reachable gates against disposable synthetic resources, while no second independent pass was run. No additional real source access is authorized. Domain prefix: TASK. Evidence is in [verification](../VERIFICATION.md).
 
 ## When to read this doc
 
 Before task domain, TaskNotes, task persistence, Daily Brief task rules or task-detail work. Read [shared contracts](SHARED_CONTRACTS.md) first. This plan is the authoritative TaskNotes MVP scope and replaces its previously unresolved access/grouping choices.
+
+Follow-up scope approved for planning on 2026-11-13: [defaults and multiple TaskNotes sources](TASKNOTES_MULTI_SOURCE_PLAN.md). Its implementation replaced the earlier single-source/manual-schema configuration; the initial integrated @vision pass failed and the single correction pass is documented separately, not independently reverified. Read-only acquisition, identity, privacy and Daily Brief rules remain authoritative.
 
 ## 1. Outcome, scope and exclusions
 
@@ -12,9 +14,9 @@ Deliver TaskNotes as the first connected provider slice, ahead of Calendar acqui
 
 Approved:
 
-- Read all non-archived TaskNotes tasks from one configurable task directory, including subfolders, independently of whether Obsidian is running. The user's source is the Brain vault in iCloud; its exact host path is not yet verified.
+- Read non-archived TaskNotes tasks from each explicitly selected task directory, including subfolders, independently of whether Obsidian is running. The original source was the Brain vault in iCloud; its selected inbox was later live-verified as recorded below. No additional directory is authorized by that evidence.
 - Exclude the configured archive folder. The user reports that built-in auto-archive moves notes there. Do not equate Done/Canceled with archived.
-- The user approved a narrow exception for dependencies referencing archived notes: read only the referenced note's bounded status frontmatter under an explicitly configured archive root/prefix. Do not read archive bodies, index or enumerate the archive, or import archived tasks/projects.
+- The user approved a narrow exception for dependencies referencing archived notes: read only referenced notes' bounded status frontmatter under an explicitly configured archive root. A vault-relative archive prefix is optional; without it, resolve only safe unqualified basenames. Never read archive bodies, enumerate/index the archive, or import archived tasks/projects.
 - Read each task's complete own body, not bodies of embedded/linked notes, project notes or unrelated vault notes.
 - Show compact task rows; clicking opens attributes, description when present and a usable source link/path.
 - Make readable local file changes visible in the running dashboard within one minute. Configuration may be local; Integracje must show source connection/freshness/failure status.
@@ -26,7 +28,8 @@ Excluded: task mutations, source auto-archiving, AI, personal CoS plans, a task-
 
 ## 2. Current code and source evidence
 
-Existing code:
+Implementation snapshot (2026-11-13): the single-source TaskNotes slice remains exercised for the selected Brain inbox. TN-MULTI-01 through TN-MULTI-04 and implementation portions of TN-MULTI-05 add backend defaults, multi-source persistence/API, independent process-isolated scans, the host mount helper and source-card UI. The initial @vision pass failed; one implementer correction pass addressed all ten findings and exercised reachable synthetic gates/runtime scenarios. No second independent pass or new real source directory is claimed.
+Pre-implementation code survey (historical):
 
 - `backend/app/domain/tasks.py` defines Task and TaskStatus, but lacks Backlog, priority, blocked, description, tags and source-created metadata.
 - `backend/app/persistence/sqlite.py` owns migrations, source-state reads and typed upserts. Task writes do not reconcile removals; project writes are separate transactions. `source_accounts` currently permits Google only.
@@ -35,12 +38,12 @@ Existing code:
 - `frontend/src/main.tsx` fetches Daily Brief on mount/retry only and has no clickable task details. `frontend/src/brief.ts` validates the current narrower task contract. Integracje currently manages Google accounts only.
 - Neither backend requirements nor frontend dependencies include a YAML or Markdown parser.
 
-Source evidence is deliberately narrower than the approved product scope:
+Historical source evidence at the original plan approval was deliberately narrower than the approved product scope:
 
 - Parent-verified installed facts: TaskNotes 4.11.1; tag recognition uses `tags`/`task`, and `storeTitleInFilename=true`. Property keys are `status`, `priority`, `due`, `scheduled`, `projects`, `dateCreated`, `dateModified`, `blockedBy` and `recurrence`.
 - The installed custom statuses are `backlog`, `to-do`, `in-progress`, `done` and `blocked`; only `done` is completed. `blocked` must map to Backlog plus the independent blocked flag. Priorities are `none`, `low`, `normal` and `high`; `none` is an explicit unset mapping, not low/normal.
 - The four observed dependency references include two unfinished inbox blockers and two archived Done blockers. No recurrence or multi-project items were observed; two archived Done targets require metadata-only resolution, including NFC/NFD filename variants.
-- The user approves filename-based identity and explicitly accepts rename-as-new. Live Brain path/access, non-root Docker/macOS read, iCloud availability and end-to-end runtime behavior remain unverified.
+- At plan approval, the live Brain path/access, non-root Docker/macOS read, iCloud availability and end-to-end runtime behavior remained unverified. The selected Brain inbox was verified later; see the current verification record. This does not establish access to other source directories.
 - Official documentation inspected during planning identifies itself as plugin 4.16.1, not the installed version: [core concepts](https://tasknotes.dev/obsidian/core-concepts/), [property settings](https://tasknotes.dev/obsidian/settings/task-properties/), [property types](https://tasknotes.dev/obsidian/settings/property-types-reference/) and [task management](https://tasknotes.dev/obsidian/features/task-management/). Use verified 4.11.1 source facts for this implementation; official newer-version guidance is not evidence for other installed behavior.
 
 ## 3. Unified task and project contracts
@@ -78,34 +81,33 @@ Preserve date-only values. For offset-free source date-times, verify the install
 
 Reuse the existing FastAPI monolith, SQLiteStore, SourceRef/SourceState, snapshot availability, Polish copy and same-origin frontend.
 
-| Area | Planned files and responsibilities |
+| Area | Current implementation responsibilities |
 | --- | --- |
-| Domain | Extend `backend/app/domain/tasks.py`; narrowly extend `domain/accounts.py` for verified local TaskNotes provenance. Project remains separate |
-| Adapter | Add only the required files under `backend/app/integrations/tasknotes/`: safe frontmatter parsing, installed-schema mapping, bounded read-only directory scan and explicit completeness result |
-| Configuration/runtime | Extend `config.py`, `main.py`; add an opt-in `compose.tasknotes.yaml` alongside existing overrides |
-| Persistence | Extend `persistence/sqlite.py` with new migrations, project mappings, metadata/body reads, atomic source reconciliation and safe attempt/failure writes; add a small manual backup/restore utility here |
-| Acquisition | Add minimal lifecycle-managed scheduling under `backend/app/sync/`; one source job, no provider I/O in GET handlers |
-| API/read models | Extend `daily_brief/models.py` and `service.py`; add task-detail read models/route in `backend/app/api/tasks.py`; expose independent TaskNotes status through the integrations API |
-| Frontend | Update `brief.ts`, `main.tsx`, `integrations.tsx`, `copy.ts`, `styles.css` and affected sample contracts; task details are an actual read-only surface, not a future placeholder |
-| Verification | Extend behavioral backend tests; new adapter/detail/backup tests only for meaningful source, storage and consumer-visible failure cases; actual browser proof for UI |
+| Domain | `domain/tasknotes.py` defines the source configuration, mappings and status contracts; task/project entities remain separate. |
+| Adapter | `integrations/tasknotes/reader.py` performs bounded read-only frontmatter reads, safe mapping, archive-reference resolution and per-source diagnostics. |
+| Configuration/runtime | `config.py`, `main.py`, and host-only `scripts/tasknotes-source`; generated per-folder Compose override and manifest, with no static TaskNotes override. |
+| Persistence | `persistence/sqlite.py` owns append-only multi-source migration, per-source namespace/revision guards, project mappings, metadata/body reads, atomic reconciliation and safe attempt/failure writes; `persistence/backup.py` migrates older singleton-schema restores. |
+| Acquisition | `integrations/tasknotes/service.py` owns per-source lifecycle scheduling and supervised process-isolated scans; no provider I/O in GET handlers. |
+| API/read models | `api/tasks.py` serves persisted details; `api/integrations.py` owns collection/default/per-ID source management. |
+| Frontend | `tasknotes.tsx`, `main.tsx`, `copy.ts`, `styles.css`; source details distinguish integrations. No new workspace/source filter or frontend schema is required. |
+| Verification | Backend behavioral tests cover defaults, revision guards, legacy backup migration, scope/reselection, cancellation and independent progress; @vision owns integrated runtime and actual browser verification. |
 
-Use one integration owner for shared configuration, migrations, persistence, API composition and contracts. Smaller-model implementation workers follow repository rules; separate adapter/frontend ownership only after the shared contracts are fixed. No overlapping edits or competing migration numbers. Run integrated checks after the changes are assembled, not independently mid-flight.
+One integration owner assembled shared configuration, migration/storage, API, process-isolated synchronization, host registration and frontend changes. @vision owns the one integrated verification pass; do not add implementation workers or run duplicate mid-flight gates.
 
-The file reader can expose a small typed acquisition result: selected scope, normalized tasks/projects, completeness, safe diagnostics and observation time. Do not add a provider registry, generic repository framework, write port or HTTP API client for this file-only adapter. A shared category protocol is needed only when a real consumer benefits from it.
+The file reader returns a typed acquisition result with selected scope, normalized tasks/projects, completeness, safe diagnostics and observation time. Keep the adapter bounded; do not add a provider registry, generic repository framework, write port or HTTP API client for this file-only integration. A shared category protocol is needed only when a real consumer benefits from it.
 
 ## 5. Configuration, safety and reconciliation design
 
 ### Local setup
 
-- Keep the base stack source-free. The opt-in task override bind-mounts only the selected task directory read-only at `/source`, with `create_host_path: false`; a missing path must not become an empty directory.
-- The separately opt-in archive override is `compose.tasknotes-archive.yaml`. `dependency_archive_root` is an absolute host path and `dependency_archive_prefix` a safe vault-relative prefix; both are required together. Docker additionally requires `TASKNOTES_ARCHIVE_HOST_PATH` to match the configured root, binds it read-only at `/archive` with `create_host_path: false`, and passes the same path as `COS_TASKNOTES_MOUNTED_ARCHIVE_HOST_PATH`.
-- Use typed settings for enabled state, stable local source key, task root, archive-relative inbox exclusion, source-link vault name/prefix, verified field/status/priority mappings and the optional archive metadata scope. Container paths are fixed; UI and source identities retain host/vault-relative values.
-- The verified 4.11.1 mapping uses tag detection `tags`/`task`, filename titles, the source fields and status/priority values documented above. `none` maps explicitly to null; only `done` is complete; source `blocked` maps Backlog plus the independent blocked flag. Date fields remain unmapped until their representation is configured.
-- Keep the SourceRef namespace and acquisition scope stable for the selected inbox directory, not derived from each file's parent folder. Preserve subfolder location as provenance/path so a move does not change entity identity or silently deselect the record. Archive root/prefix changes are metadata-resolution/config revisions, not evidence to delete or hide inbox tasks.
-- Bind the source key to the user's selected Brain task source, not its absolute host/container path. Reconnecting or remounting the same source preserves account/namespace IDs; a different source requires a distinct key.
-- Do not mount the whole vault, Obsidian configuration directory or iCloud root. The archive override, when explicitly enabled, mounts only the authorized archive directory; it does not authorize indexing, unrelated note access or body reads.
-- Validate archive exclusion against the selected root. The normal inbox scanner never reads the out-of-scope archive; the separately configured exception opens only specific dependency targets, safely relative to `/archive`. Reject traversal and symlink escapes.
-- Prove access as the actual non-root backend UID and macOS/Docker identity. Docker must verify exact configured/mounted host-root agreement and a real read-only `/archive` mount before using archive metadata. Do not widen source permissions, run as root, or use an empty fallback when TCC/FileProvider access is missing.
+- Keep the base Compose stack source-free. The host-only `scripts/tasknotes-source add "/absolute/path/to/Tasks" [--archive "..."]` command registers selected folders and generates separate read-only binds under opaque `/sources/<token>/tasks` and `/sources/<token>/archive` paths, each with `create_host_path: false`.
+- The helper keeps a private ignored registry and read-only mount manifest, preserves the existing Compose project, ordered files, environment and ports, validates before activation, and recreates only the backend when access changes. It does not run `down`, remove volumes, add a Docker socket, or configure the UI integration. `list`, `apply` and explicit `restore` manage host-side registration/recovery.
+- `dependency_archive_root` is optional; `dependency_archive_prefix` may be absent. Docker uses the host-generated `COS_TASKNOTES_MOUNT_MANIFEST`; no fixed `/source` or `/archive` host path variables or legacy runtime aliases remain. A missing/mismatched mount stays access-required and cannot trigger a fallback.
+- UI creation needs only the task root. The backend resolves a versioned `tasknotes-v1` CoS preset (based on verified custom TaskNotes 4.11.1 facts, not universal plugin defaults); generated source identities are immutable. Advanced settings expose effective mappings, explicit nulls and reset, optional archive/navigation metadata and display labels.
+- Known task defaults include tag-based recognition, filename title, `due` date-or-datetime parsing in the configured application timezone, and no inferred plan from `scheduled`. Archive absence does not imply dependency completion; without a prefix, only safe unqualified-basename archive lookup is allowed.
+- Preserve source identity/scope independently of host paths and mount tokens. Migration keeps legacy source/account/connection/scope/task/project IDs and effective mappings, including nulls. Separate namespace mappings maintain legacy task IDs while new integrations receive independent namespaces.
+- Do not mount the whole vault, Obsidian configuration directory or iCloud root. Archive access never enumerates, imports or reads bodies. A nested archive tree is excluded from normal task scanning; traversal, symlink and ambiguity protections remain.
+- Verify each source's manifest mapping, actual read-only mount and non-root access. Missing TCC/FileProvider access must remain visible; never widen source permissions, run as root, or use an empty fallback.
 
 ### Reading and persistence
 
@@ -122,9 +124,8 @@ The file reader can expose a small typed acquisition result: selected scope, nor
 
 ### Refresh and local privacy
 
-- Start acquisition independently of dashboard requests and Google credential unlock. One lifecycle-owned, non-overlapping source job in one API process; no Redis, Celery, watchers or multi-worker deployment.
-- Proposed starting cadence: scan every 30 seconds, refresh an open Daily Brief every 10 seconds, reserving less than 20 seconds for scan/commit/read. Measure the real source and prove end-to-end visibility within 60 seconds; do not use 60-second backend plus 60-second frontend polling.
-- Bound file/scan work using the observed source size and make over-limit work visibly incomplete. Avoid event-loop blocking, overlapping scans and detached work during shutdown. An async timeout does not by itself cancel a blocked iCloud filesystem read; verify local-file availability and worker shutdown before accepting the runtime.
+- Start acquisition independently of dashboard requests and Google credential unlock. The lifecycle owns one non-overlapping scheduler task per enabled source; sources scan independently at a 30-second cadence.
+- Each filesystem scan runs in a supervised spawned child process with a bounded timeout and explicit termination/reaping. Configuration revision changes and disable cancel and reap in-flight scans; writes still require the selected source ID, scope and captured revision in the SQLite transaction. A timeout does not prove that real iCloud/File Provider failure modes are resolved; those remain verification limits.
 - Failed attempts immediately show stale/error state when cache exists. Also derive staleness from elapsed time since the last successful acquisition so a stopped/stuck job cannot remain green; proposed threshold is the one-minute freshness target. Source-modified time is not freshness.
 - Frontend refreshes must not blank the last good view, lose project filters, reset disclosures or close an open detail view. Prevent overlapping requests; abort/discard old requests on route/sample changes. Returning to the tab refreshes its cached view.
 - Integracje shows TaskNotes configured/pending/ready/stale/error independently of Google credential-vault state, consent or key availability. Its status read does not trigger a scan. Source-free operation and existing Google management must still work.
@@ -151,10 +152,10 @@ The overview task metric counts distinct known unfinished IDs in Today before pr
 
 `GET /api/daily-brief` stays a metadata-only snapshot read with existing section/metric availability. Do not declare Calendar, email, attention rules, AI or morning changes ready merely because tasks work. This slice does not add new alert/attention policies.
 
-Proposed new read routes:
+Task/detail and TaskNotes management routes:
 
 - `GET /api/tasks/{task_id}`: persisted task detail, referenced Project and source freshness. No provider/file read and no arbitrary path parameter. Return honest 404 for absent/verified removed tasks, stale cached details on source failure, and safe 503 on storage failure; never synthesize a blank successful description on fetch failure.
-- `GET /api/integrations/tasknotes`: safe file-source configuration/availability, last attempt/success and error codes, independent of Google sessions/credentials. Preserve existing account-management security behavior.
+- `GET /api/integrations/tasknotes`: source collection, aggregate availability and CSRF token. `POST` creates from a minimal path plus optional overrides. `GET /api/integrations/tasknotes/defaults` returns the versioned backend preset; `GET /api/integrations/tasknotes/{id}` returns one source; `PATCH` performs revision-guarded edits, enable/disable and explicit mapping reset. All management routes preserve Host/origin/request-header/CSRF protections, bounded JSON and no-store responses. GETs do not start scans.
 
 Make the task title a keyboard-accessible detail action. A native dialog is sufficient: attributes, full body when present, explicit no-description/loading/error/stale/removed states, source link and useful source-relative path. Support Escape, focus containment/return, narrow screens and both themes. Ignore late detail responses for a different/closed task.
 
@@ -219,25 +220,42 @@ If a task changes while details are open, refresh its cached details without rep
 
 Follow the existing unittest convention with temporary synthetic sources/databases and deterministic clocks. No private copied vault content in repo fixtures. Existing TASK-01, SQLite and Daily Brief tests provide useful starting cases; extend their consumer-visible invariants instead of pinning old placeholder wording or asserting forwarding/source text. No new frontend test framework is required; actual browser proof is mandatory.
 
-Planned checks after implementation, not executed by this planning change:
+Integrated verification assigned to @vision; not run during the implementation pass:
 
 ```sh
-# From backend/
-python3 -m unittest discover -s tests
-# From frontend/
-npm run typecheck
-npm run build
-# From repository root, after the new override exists and paths are configured
-docker compose -f compose.yaml -f compose.tasknotes.yaml config -q
-docker compose -f compose.yaml -f compose.tasknotes.yaml up --build -d
-docker compose ps
-curl http://127.0.0.1:8000/api/health
-curl http://127.0.0.1:8080/api/health
-curl http://127.0.0.1:8080/api/daily-brief
-docker compose logs
+# From the repository root, with the README backend virtualenv active
+(cd backend && python3 -m unittest discover -s tests)
+(cd frontend && npm run typecheck && npm run build)
+
+# Synthetic runtime only: unique Compose project, ports, volumes and folders
+REPO_ROOT="$(pwd)"
+VERIFY_DIR="$(mktemp -d)"
+export BACKEND_PORT=21800 FRONTEND_PORT=21880
+mkdir -m 700 "$VERIFY_DIR/Tasks" "$VERIFY_DIR/Registry"
+./scripts/tasknotes-source --registry-dir "$VERIFY_DIR/Registry" \
+  --project-name cos-tasknotes-verify \
+  --compose-file "$REPO_ROOT/compose.yaml" \
+  --project-directory "$REPO_ROOT" add "$VERIFY_DIR/Tasks"
+docker compose --project-name cos-tasknotes-verify --project-directory "$REPO_ROOT" \
+  --file "$REPO_ROOT/compose.yaml" \
+  --file "$VERIFY_DIR/Registry/tasknotes-source.compose.json" config -q
+docker compose --project-name cos-tasknotes-verify --project-directory "$REPO_ROOT" \
+  --file "$REPO_ROOT/compose.yaml" \
+  --file "$VERIFY_DIR/Registry/tasknotes-source.compose.json" up --build -d
+curl http://127.0.0.1:21800/api/health
+curl -H 'X-CoS-Request: integrations' http://127.0.0.1:21800/api/integrations/tasknotes
+# Open http://127.0.0.1:21880/integrations for browser verification.
+docker compose --project-name cos-tasknotes-verify --project-directory "$REPO_ROOT" \
+  --file "$REPO_ROOT/compose.yaml" \
+  --file "$VERIFY_DIR/Registry/tasknotes-source.compose.json" logs
+docker compose --project-name cos-tasknotes-verify --project-directory "$REPO_ROOT" \
+  --file "$REPO_ROOT/compose.yaml" \
+  --file "$VERIFY_DIR/Registry/tasknotes-source.compose.json" down
 ```
 
-Also exercise the implemented detail/status URLs, manual backup/restore and source-free/base and Google-plus-TaskNotes Compose combinations. Inspect source mounts as the runtime UID, compare source contents before/after authorized reads, and inspect sanitized logs without exporting personal task payloads. Use synthetic sources to drive rename/archive/failure transitions; do not automate changes to the real Brain vault.
+Use a dedicated disposable project and a non-secret fixture file only to validate the combined Google + TaskNotes Compose configuration; do not authorize an account or mutate credentials/keys.
+
+Also exercise the source collection/default/per-ID routes, private backup and previous-singleton restore, and source-free/base plus Google-plus-TaskNotes Compose combinations. Inspect only synthetic read-only mounts under the runtime UID; compare synthetic source contents before/after reads and inspect sanitized logs without exporting personal task payloads. Do not automate changes to the real Brain vault.
 
 ## 9. Gates, risks and rollout
 
@@ -256,10 +274,14 @@ Rollout: discovery -> contract/storage/backup prerequisite -> acquired persisted
 
 Done means a real authorized Brain task can flow through read-only file acquisition, SQLite, Daily Brief metadata and its clickable full detail; an already-open dashboard updates within the target; archive/removal/failure/restart/backup behave as specified; and actual light/dark/narrow/keyboard UI and sanitized logs have been inspected. Record evidence and exact environment blockers in [verification](../VERIFICATION.md).
 
-Update README with the actual implemented configuration, mount, source-link and manual backup/restore commands; update architecture and shared contracts to describe only delivered behavior. Preserve the original handoff and existing user work. This plan neither launches implementation nor claims live source access.
+The initial @vision integrated check failed and remains preserved in [verification](../VERIFICATION.md). A single corrective pass repaired all ten findings and recorded final synthetic tests, CLI/IPC/API/runtime and production-UI evidence; it was not independently reverified. Preserve the original handoff and existing user work. No new live source access is authorized by this plan update.
 
 ## Implementation status addendum — 2026-11-09
 
 The source-independent TaskNotes slice is implemented: canonical task/project fields, separate body persistence and metadata-only Daily Brief reads, explicit persisted source configuration, a bounded read-only file adapter/synchronizer, project mappings, deterministic task groups/counts, secured persisted detail/status APIs, a Polish read-only dialog, and manual private SQLite backup/restore to a new target. This addendum updates delivery status only; the requirements and acceptance gates above remain authoritative.
 
 The selected Brain inbox is now connected and live-verified: 19 canonical tasks, explicit installed mappings, reference-only archived dependency status, body-free Daily Brief, exact persisted own bodies, actual details UI, private backup and restart. Source-content fingerprints remained unchanged. This does not claim all-source compatibility: real iCloud eviction/blocked reads, changed-file timing, actual Obsidian navigation and additional deadline/recurrence formats remain unexercised. Unsupported or incomplete data still preserves the previous cache and reports a diagnostic. See the live connection section in the verification report.
+
+## Implementation status addendum — 2026-11-13
+
+TN-MULTI-01 through TN-MULTI-04 and implementation portions of TN-MULTI-05 are implemented. After the initial @vision failure, the single correction pass ran the full 185-test backend suite, frontend typecheck/build/project-color tests, four Compose configurations, actual synthetic CLI/IPC/API checks and production UI flows; exact evidence and limits are in [verification](../VERIFICATION.md). No second independent pass was run. The selected Brain evidence above remains historical and grants no access to another source.

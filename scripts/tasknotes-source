@@ -1,0 +1,896 @@
+#!/usr/bin/env python3
+"""Register read-only TaskNotes folders with the existing Compose project."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unicodedata
+import uuid
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_REGISTRY = REPO_ROOT / ".tasknotes-local"
+MAX_SOURCES = 8
+LEGACY_OVERRIDES = {"compose.tasknotes.yaml", "compose.tasknotes-archive.yaml"}
+GENERATED_OVERRIDE_NAME = "tasknotes-source.compose.json"
+MANIFEST_CONTAINER_PATH = "/run/tasknotes/manifest.json"
+
+
+class CommandError(RuntimeError):
+    pass
+
+
+def _run(arguments: list[str], *, cwd: Path | None = None, capture: bool = True) -> str:
+    try:
+        result = subprocess.run(
+            arguments,
+            cwd=cwd,
+            check=False,
+            text=True,
+            stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+    except FileNotFoundError as error:
+        raise CommandError("Docker Compose is unavailable; install Docker Desktop or Docker Engine with Compose v2.") from error
+    if result.returncode != 0:
+        raise CommandError(f"Command failed with exit code {result.returncode}: {Path(arguments[0]).name} {arguments[1] if len(arguments) > 1 else ''}")
+    return result.stdout.strip() if capture else ""
+
+
+def _run_json(arguments: list[str], *, cwd: Path | None = None) -> Any:
+    output = _run(arguments, cwd=cwd)
+    try:
+        return json.loads(output)
+    except json.JSONDecodeError as error:
+        raise CommandError("Docker returned invalid JSON; no deployment was changed.") from error
+
+
+def _directory(value: str) -> str:
+    path = Path(value).expanduser()
+    if not path.is_absolute() or ".." in path.parts:
+        raise CommandError("Folder paths must be absolute and must not contain parent traversal.")
+    try:
+        metadata = path.lstat()
+        resolved = path.resolve(strict=True)
+    except OSError as error:
+        raise CommandError("Selected folder does not exist or is inaccessible.") from error
+    if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISDIR(metadata.st_mode):
+        raise CommandError("Selected folder must be an existing directory, not a symlink.")
+    return str(resolved)
+
+
+def _root_key(path: str) -> str:
+    normalized = os.path.normcase(os.path.normpath(path))
+    return unicodedata.normalize("NFC", normalized).casefold()
+
+
+def _overlaps(first: str, second: str) -> bool:
+    a, b = _root_key(first), _root_key(second)
+    return (
+        a == b
+        or a.startswith(b.rstrip(os.sep) + os.sep)
+        or b.startswith(a.rstrip(os.sep) + os.sep)
+    )
+
+
+def _validate_sources(sources: list[dict[str, str | None]]) -> None:
+    if len(sources) > MAX_SOURCES:
+        raise CommandError(f"At most {MAX_SOURCES} TaskNotes folders can be registered.")
+    task_roots: list[str] = []
+    for row in sources:
+        if (
+            not isinstance(row, dict)
+            or set(row) != {"token", "task_root", "archive_root"}
+            or not isinstance(row.get("token"), str)
+            or not re.fullmatch(r"[0-9a-f]{32}", row["token"])
+        ):
+            raise CommandError("Registry contains an invalid opaque mount identity.")
+        task_root = row.get("task_root")
+        archive_root = row.get("archive_root")
+        if (
+            not isinstance(task_root, str)
+            or len(task_root) > 2048
+            or _directory(task_root) != task_root
+        ):
+            raise CommandError("Registry contains a missing or non-canonical task folder.")
+        task_roots.append(task_root)
+        if archive_root is not None:
+            if (
+                not isinstance(archive_root, str)
+                or len(archive_root) > 2048
+                or _directory(archive_root) != archive_root
+            ):
+                raise CommandError("Registry contains a missing or non-canonical archive folder.")
+            if archive_root == task_root:
+                raise CommandError("An archive folder cannot be the task folder itself.")
+    for index, first in enumerate(task_roots):
+        for second in task_roots[index + 1 :]:
+            if _overlaps(first, second):
+                raise CommandError("Task folders must not be equal or nested across registrations.")
+    for row in sources:
+        archive_root = row.get("archive_root")
+        if archive_root is None:
+            continue
+        own_task_root = row["task_root"]
+        for other in sources:
+            other_task_root = other["task_root"]
+            if other_task_root == own_task_root:
+                continue
+            if _overlaps(archive_root, other_task_root):
+                raise CommandError("An archive folder cannot overlap another registered task folder.")
+
+def _registry_directory(value: str | None) -> Path:
+    path = Path(value).expanduser() if value else DEFAULT_REGISTRY
+    if not path.is_absolute():
+        path = Path.cwd() / path
+    return path.resolve()
+
+
+def _read_json(path: Path, *, default: Any = None) -> Any:
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return default
+    except OSError as error:
+        raise CommandError("The private TaskNotes registry cannot be read.") from error
+    if len(raw) > 65_536:
+        raise CommandError("The private TaskNotes registry exceeds its size limit.")
+    try:
+        return json.loads(raw)
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise CommandError("The private TaskNotes registry is malformed; no deployment was changed.") from error
+
+
+def _atomic_json(path: Path, value: Any, *, mode: int = 0o600) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(path.parent, 0o700)
+    descriptor, temporary_name = tempfile.mkstemp(prefix=".tasknotes-", dir=path.parent)
+    try:
+        os.fchmod(descriptor, mode)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump(value, handle, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary_name, path)
+        directory_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    except BaseException:
+        try:
+            os.unlink(temporary_name)
+        except OSError:
+            pass
+        raise
+
+
+def _atomic_json_if_changed(path: Path, value: Any, *, mode: int = 0o600) -> bool:
+    encoded = (
+        json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        + "\n"
+    ).encode("utf-8")
+    try:
+        metadata = path.lstat()
+        if (
+            stat.S_ISREG(metadata.st_mode)
+            and metadata.st_size == len(encoded)
+            and path.read_bytes() == encoded
+        ):
+            if stat.S_IMODE(metadata.st_mode) != mode:
+                os.chmod(path, mode)
+            return False
+    except FileNotFoundError:
+        pass
+    _atomic_json(path, value, mode=mode)
+    return True
+
+
+def _registry_data(path: Path) -> dict[str, Any] | None:
+    value = _read_json(path / "registry.json")
+    if value is None:
+        return None
+    if (
+        not isinstance(value, dict)
+        or value.get("version") != 1
+        or not isinstance(value.get("sources"), list)
+        or not isinstance(value.get("context"), dict)
+    ):
+        raise CommandError("The private TaskNotes registry has an unsupported format.")
+    _validate_sources(value["sources"])
+    return value
+
+
+def _compose_path(value: str) -> str:
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        path = Path.cwd() / path
+    try:
+        resolved = path.resolve(strict=True)
+    except OSError as error:
+        raise CommandError("A Compose or environment file does not exist.") from error
+    if not resolved.is_file():
+        raise CommandError("A Compose or environment file is not a regular file.")
+    return str(resolved)
+
+
+def _context_from_args(args: argparse.Namespace) -> dict[str, Any] | None:
+    any_explicit = bool(
+        args.project_name or args.compose_file or args.env_file or args.project_directory
+    )
+    if not any_explicit:
+        return None
+    if not args.project_name or not args.compose_file:
+        raise CommandError("Explicit deployment context requires --project-name and at least one --compose-file.")
+    files = list(args.compose_file)
+    env_files = [_compose_path(value) for value in (args.env_file or [])]
+    directory = Path(args.project_directory).expanduser() if args.project_directory else Path(files[0]).parent
+    if not directory.is_absolute():
+        directory = Path.cwd() / directory
+    try:
+        directory = directory.resolve(strict=True)
+    except OSError as error:
+        raise CommandError("Compose project directory does not exist.") from error
+    return _clean_context(
+        {
+            "project_name": args.project_name,
+            "compose_files": files,
+            "env_files": env_files,
+            "project_directory": str(directory),
+        }
+    )
+
+
+def _clean_context(value: dict[str, Any]) -> dict[str, Any]:
+    project = value.get("project_name")
+    files = value.get("compose_files")
+    env_files = value.get("env_files", [])
+    directory = value.get("project_directory")
+    if (
+        not isinstance(project, str)
+        or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", project)
+        or not isinstance(files, list)
+        or not files
+        or not all(isinstance(item, str) for item in files)
+        or not isinstance(env_files, list)
+        or not all(isinstance(item, str) for item in env_files)
+        or not isinstance(directory, str)
+    ):
+        raise CommandError("Stored Compose deployment context is incomplete.")
+    raw_files = [
+        item
+        for item in files
+        if Path(item).name not in LEGACY_OVERRIDES
+        and Path(item).name != GENERATED_OVERRIDE_NAME
+    ]
+    resolved_files = [_compose_path(item) for item in raw_files]
+    resolved_envs = [_compose_path(item) for item in env_files]
+    if not resolved_files:
+        raise CommandError("No base Compose file remains after removing obsolete TaskNotes overrides.")
+    return {
+        "project_name": project,
+        "compose_files": resolved_files,
+        "env_files": resolved_envs,
+        "project_directory": str(Path(directory).resolve()),
+    }
+
+
+def _docker_inspect(container_id: str) -> dict[str, Any]:
+    value = _run_json(["docker", "inspect", container_id])
+    if not isinstance(value, list) or not value or not isinstance(value[0], dict):
+        raise CommandError("Docker inspection returned no container metadata.")
+    return value[0]
+
+
+def _running_containers() -> list[dict[str, Any]]:
+    identifiers = _run(["docker", "ps", "--quiet", "--filter", "label=com.docker.compose.service=backend"]).split()
+    return [_docker_inspect(identifier) for identifier in identifiers]
+
+
+def _labels(container: dict[str, Any]) -> dict[str, str]:
+    labels = container.get("Config", {}).get("Labels")
+    return labels if isinstance(labels, dict) else {}
+
+
+def _container_for_project(project: str) -> dict[str, Any] | None:
+    matches = [
+        item
+        for item in _running_containers()
+        if _labels(item).get("com.docker.compose.project") == project
+        and _labels(item).get("com.docker.compose.service") == "backend"
+    ]
+    if len(matches) > 1:
+        raise CommandError("More than one backend container matches the Compose project.")
+    return matches[0] if matches else None
+
+
+def _discover_context() -> tuple[dict[str, Any], dict[str, Any] | None]:
+    containers = _running_containers()
+    if len(containers) != 1:
+        raise CommandError("Cannot identify one active Compose backend; supply --project-name and ordered --compose-file options.")
+    backend = containers[0]
+    labels = _labels(backend)
+    project = labels.get("com.docker.compose.project")
+    files = labels.get("com.docker.compose.project.config_files", "")
+    directory = labels.get("com.docker.compose.project.working_dir")
+    file_list = files.split(",")
+    valid_file_entries = all(
+        Path(item).exists()
+        or Path(item).name in LEGACY_OVERRIDES
+        or Path(item).name == GENERATED_OVERRIDE_NAME
+        for item in file_list
+    )
+    if not project or not files or not directory or not valid_file_entries:
+        raise CommandError("Compose metadata is incomplete; supply the existing project and ordered Compose files explicitly.")
+    context = _clean_context(
+        {
+            "project_name": project,
+            "compose_files": file_list,
+            "env_files": [],
+            "project_directory": directory,
+        }
+    )
+    return context, backend
+
+
+def _context(args: argparse.Namespace, existing: dict[str, Any] | None) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    explicit = _context_from_args(args)
+    if existing is not None:
+        saved = _clean_context(existing["context"])
+        if explicit is not None and explicit != saved:
+            raise CommandError("The requested Compose context differs from the private registry; refusing to change project, files or environment silently.")
+        context = saved
+        backend = _container_for_project(context["project_name"])
+        return context, backend
+    if explicit is not None:
+        return explicit, _container_for_project(explicit["project_name"])
+    return _discover_context()
+
+
+def _compose_arguments(context: dict[str, Any], override: Path | None = None) -> list[str]:
+    args = ["docker", "compose", "--project-name", context["project_name"], "--project-directory", context["project_directory"]]
+    for env_file in context["env_files"]:
+        args.extend(["--env-file", env_file])
+    for compose_file in context["compose_files"]:
+        args.extend(["--file", compose_file])
+    if override is not None:
+        args.extend(["--file", str(override)])
+    return args
+
+
+def _validate_running_context(context: dict[str, Any], backend: dict[str, Any] | None) -> None:
+    if backend is None:
+        return
+    config = _run_json(
+        _compose_arguments(context) + ["config", "--format", "json"],
+        cwd=Path(context["project_directory"]),
+    )
+    services = config.get("services") if isinstance(config, dict) else None
+    desired = services.get("backend") if isinstance(services, dict) else None
+    if not isinstance(desired, dict):
+        raise CommandError("Compose configuration has no backend service.")
+    actual_env = {}
+    for entry in backend.get("Config", {}).get("Env", []):
+        if isinstance(entry, str) and "=" in entry:
+            key, value = entry.split("=", 1)
+            actual_env[key] = value
+    desired_env = desired.get("environment", {})
+    if isinstance(desired_env, list):
+        desired_env = dict(
+            item.split("=", 1)
+            for item in desired_env
+            if isinstance(item, str) and "=" in item
+        )
+    if isinstance(desired_env, dict):
+        for key, value in desired_env.items():
+            if value is not None and actual_env.get(key) != str(value):
+                raise CommandError("Compose environment does not match the running backend; supply its original --env-file settings. No deployment was changed.")
+    desired_ports = {
+        (
+            str(row.get("target")),
+            str(row.get("published")),
+            row.get("host_ip") or "0.0.0.0",
+            row.get("protocol") or "tcp",
+        )
+        for row in desired.get("ports", [])
+        if isinstance(row, dict)
+    }
+    actual_ports: set[tuple[str, str, str, str]] = set()
+    bindings = backend.get("HostConfig", {}).get("PortBindings", {}) or {}
+    if not isinstance(bindings, dict):
+        raise CommandError("Docker returned invalid backend port metadata.")
+    for target, rows in bindings.items():
+        if not isinstance(rows, list):
+            continue
+        container_port, _, protocol = target.partition("/")
+        for row in rows:
+            if isinstance(row, dict):
+                actual_ports.add(
+                    (
+                        container_port,
+                        str(row.get("HostPort", "")),
+                        row.get("HostIp") or "0.0.0.0",
+                        protocol or "tcp",
+                    )
+                )
+    if desired_ports != actual_ports:
+        raise CommandError("Compose backend ports do not match the running service; refusing an unexpected port change. No deployment was changed.")
+
+    desired_volumes = desired.get("volumes", [])
+    actual_mounts = backend.get("Mounts", [])
+    volume_definitions = config.get("volumes", {}) if isinstance(config, dict) else {}
+    if (
+        not isinstance(desired_volumes, list)
+        or not isinstance(actual_mounts, list)
+        or not isinstance(volume_definitions, dict)
+    ):
+        raise CommandError("Compose or Docker returned invalid backend volume metadata.")
+    expected_targets: set[str] = set()
+    for volume in desired_volumes:
+        if not isinstance(volume, dict):
+            raise CommandError("Compose backend volume configuration is malformed.")
+        target = volume.get("target")
+        source = volume.get("source")
+        mount_type = volume.get("type")
+        if not isinstance(target, str) or not isinstance(source, str):
+            raise CommandError("Compose backend volume configuration is incomplete.")
+        expected_targets.add(target)
+        matches = [
+            row for row in actual_mounts
+            if isinstance(row, dict) and row.get("Destination") == target
+        ]
+        if len(matches) != 1:
+            raise CommandError("Compose backend volumes do not match the running service; refusing an unexpected volume change. No deployment was changed.")
+        actual = matches[0]
+        read_only = bool(volume.get("read_only", False))
+        if actual.get("RW") is not (not read_only):
+            raise CommandError("Compose backend volume access does not match the running service; refusing a writable or restricted mount change.")
+        if mount_type == "bind":
+            expected_source = str(Path(source).resolve())
+            if actual.get("Type") != "bind" or actual.get("Source") != expected_source:
+                raise CommandError("Compose backend bind mounts do not match the running service; refusing an unexpected source change.")
+        elif mount_type == "volume":
+            definition = volume_definitions.get(source, {})
+            if not isinstance(definition, dict):
+                raise CommandError("Compose named volume configuration is malformed.")
+            expected_name = definition.get("name")
+            if not isinstance(expected_name, str):
+                expected_name = (
+                    source
+                    if definition.get("external")
+                    else f"{context['project_name']}_{source}"
+                )
+            if actual.get("Type") != "volume" or actual.get("Name") != expected_name:
+                raise CommandError("Compose named volumes do not match the running service; refusing an unexpected data-volume change.")
+        else:
+            raise CommandError("Compose backend uses an unsupported volume type; no deployment was changed.")
+
+    tmpfs = desired.get("tmpfs", [])
+    tmpfs_targets: set[str] = set()
+    for item in tmpfs if isinstance(tmpfs, list) else []:
+        target = item.get("target") if isinstance(item, dict) else item.split(":", 1)[0] if isinstance(item, str) else None
+        if isinstance(target, str):
+            tmpfs_targets.add(target)
+    actual_tmpfs = backend.get("HostConfig", {}).get("Tmpfs", {}) or {}
+    if not isinstance(actual_tmpfs, dict) or set(actual_tmpfs) != tmpfs_targets:
+        raise CommandError("Compose temporary mounts do not match the running service; refusing an unexpected security change.")
+    allowed_extra_targets = {MANIFEST_CONTAINER_PATH, "/source", "/archive"} | {
+        mount.get("Destination")
+        for mount in actual_mounts
+        if isinstance(mount, dict)
+        and isinstance(mount.get("Destination"), str)
+        and re.fullmatch(r"/sources/[0-9a-f]{32}/(?:tasks|archive)", mount["Destination"])
+    }
+    for mount in actual_mounts:
+        if not isinstance(mount, dict):
+            raise CommandError("Docker returned invalid backend mount metadata.")
+        target = mount.get("Destination")
+        if target in expected_targets:
+            continue
+        if target in tmpfs_targets:
+            if mount.get("Type") != "tmpfs":
+                raise CommandError("Compose temporary mount type does not match the running service.")
+            continue
+        if target in allowed_extra_targets:
+            if mount.get("Type") != "bind" or mount.get("RW") is not False:
+                raise CommandError("TaskNotes mount is not a read-only bind; no deployment was changed.")
+            continue
+        raise CommandError("Unexpected backend mount detected; refusing to change the running service.")
+
+
+def _legacy_sources(backend: dict[str, Any] | None) -> list[dict[str, str | None]]:
+    if backend is None:
+        return []
+    mounts = backend.get("Mounts", [])
+    if not isinstance(mounts, list):
+        raise CommandError("Docker returned invalid legacy mount metadata.")
+    task_mounts = [
+        item for item in mounts
+        if isinstance(item, dict) and item.get("Destination") == "/source"
+    ]
+    archive_mounts = [
+        item for item in mounts
+        if isinstance(item, dict) and item.get("Destination") == "/archive"
+    ]
+    if len(task_mounts) > 1 or len(archive_mounts) > 1 or (archive_mounts and not task_mounts):
+        raise CommandError("Legacy TaskNotes mounts are ambiguous; no deployment was changed.")
+    if not task_mounts:
+        return []
+
+    def root_from_mount(mount: dict[str, Any], label: str) -> str:
+        if (
+            mount.get("Type") != "bind"
+            or mount.get("RW") is not False
+            or not isinstance(mount.get("Source"), str)
+        ):
+            raise CommandError(f"Legacy {label} mount is not a verified read-only bind.")
+        return _directory(mount["Source"])
+
+    task_root = root_from_mount(task_mounts[0], "task")
+    archive_root = root_from_mount(archive_mounts[0], "archive") if archive_mounts else None
+    return [{"token": uuid.uuid4().hex, "task_root": task_root, "archive_root": archive_root}]
+
+def _registry_sources(registry: dict[str, Any]) -> list[dict[str, str | None]]:
+    sources = registry.get("sources")
+    if not isinstance(sources, list):
+        raise CommandError("Registry sources are malformed.")
+    return sources
+
+
+def _json_compose_path(path: str) -> str:
+    # Compose interpolation must not treat literal dollar signs in a path as variables.
+    return path.replace("$", "$$")
+
+
+def _mount_manifest(sources: list[dict[str, str | None]]) -> dict[str, Any]:
+    return {
+        "version": 1,
+        "sources": [
+            {
+                "task_root": row["task_root"],
+                "task_path": f"/sources/{row['token']}/tasks",
+                "archive_root": row.get("archive_root"),
+                "archive_path": f"/sources/{row['token']}/archive" if row.get("archive_root") else None,
+            }
+            for row in sources
+        ],
+    }
+
+
+def _compose_override(manifest_path: Path, sources: list[dict[str, str | None]]) -> dict[str, Any]:
+    mounts: list[dict[str, Any]] = [
+        {
+            "type": "bind",
+            "source": _json_compose_path(str(manifest_path)),
+            "target": MANIFEST_CONTAINER_PATH,
+            "read_only": True,
+            "bind": {"create_host_path": False},
+        }
+    ]
+    for row in sources:
+        token = row["token"]
+        mounts.append(
+            {
+                "type": "bind",
+                "source": _json_compose_path(row["task_root"]),
+                "target": f"/sources/{token}/tasks",
+                "read_only": True,
+                "bind": {"create_host_path": False},
+            }
+        )
+        if row.get("archive_root"):
+            mounts.append(
+                {
+                    "type": "bind",
+                    "source": _json_compose_path(row["archive_root"]),
+                    "target": f"/sources/{token}/archive",
+                    "read_only": True,
+                    "bind": {"create_host_path": False},
+                }
+            )
+    return {
+        "services": {
+            "backend": {
+                "environment": {"COS_TASKNOTES_MOUNT_MANIFEST": MANIFEST_CONTAINER_PATH},
+                "volumes": mounts,
+            }
+        }
+    }
+
+
+def _active_mounts_match(backend: dict[str, Any] | None, registry: dict[str, Any], manifest_path: Path) -> bool:
+    if backend is None:
+        return False
+    env = backend.get("Config", {}).get("Env", [])
+    if not any(
+        item == f"COS_TASKNOTES_MOUNT_MANIFEST={MANIFEST_CONTAINER_PATH}"
+        for item in env
+        if isinstance(item, str)
+    ):
+        return False
+    expected: dict[str, tuple[str, bool]] = {
+        MANIFEST_CONTAINER_PATH: (str(manifest_path.resolve()), True)
+    }
+    for row in _registry_sources(registry):
+        expected[f"/sources/{row['token']}/tasks"] = (row["task_root"], True)
+        if row.get("archive_root"):
+            expected[f"/sources/{row['token']}/archive"] = (row["archive_root"], True)
+    actual = {
+        item.get("Destination"): (item.get("Source"), not bool(item.get("RW", True)))
+        for item in backend.get("Mounts", [])
+        if isinstance(item, dict)
+    }
+    if any(
+        destination in {"/source", "/archive"}
+        or (
+            isinstance(destination, str)
+            and destination.startswith("/sources/")
+            and destination not in expected
+        )
+        for destination in actual
+    ):
+        return False
+    for destination, value in expected.items():
+        if actual.get(destination) != value:
+            return False
+    return True
+
+
+def _active_manifest_matches(
+    backend: dict[str, Any] | None,
+    sources: list[dict[str, str | None]],
+) -> bool:
+    if backend is None or not isinstance(backend.get("Id"), str):
+        return False
+    probe = (
+        "import json, os, stat, sys\n"
+        "with open(sys.argv[1], encoding='utf-8') as handle:\n"
+        "    manifest = json.load(handle)\n"
+        "for row in manifest.get('sources', []):\n"
+        "    for key in ('task_path', 'archive_path'):\n"
+        "        target = row.get(key)\n"
+        "        if target is None:\n"
+        "            continue\n"
+        "        fd = os.open(target, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0))\n"
+        "        try:\n"
+        "            if not stat.S_ISDIR(os.fstat(fd).st_mode):\n"
+        "                raise RuntimeError('mount is not a directory')\n"
+        "        finally:\n"
+        "            os.close(fd)\n"
+        "print(json.dumps(manifest, sort_keys=True, separators=(',', ':')))\n"
+    )
+    try:
+        active = json.loads(
+            _run(
+                [
+                    "docker",
+                    "exec",
+                    backend["Id"],
+                    "python",
+                    "-c",
+                    probe,
+                    MANIFEST_CONTAINER_PATH,
+                ]
+            )
+        )
+    except (CommandError, json.JSONDecodeError, UnicodeError):
+        return False
+    return active == _mount_manifest(sources)
+
+
+def _wait_healthy(context: dict[str, Any], timeout: float = 90.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        identifier = _run(_compose_arguments(context) + ["ps", "--quiet", "backend"], cwd=Path(context["project_directory"]))
+        if identifier:
+            inspected = _docker_inspect(identifier.splitlines()[0])
+            state = inspected.get("State", {})
+            health = state.get("Health", {}).get("Status") if isinstance(state, dict) else None
+            if health == "healthy":
+                return
+            if state.get("Status") in {"exited", "dead"} or health == "unhealthy":
+                raise CommandError("Backend failed its health check. Last-known-good settings remain available; use restore.")
+        time.sleep(2)
+    raise CommandError("Backend health check timed out. Last-known-good settings remain available; use restore.")
+
+
+def _install_generated_files(registry_dir: Path, registry: dict[str, Any], sources: list[dict[str, str | None]]) -> None:
+    registry_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(registry_dir, 0o700)
+    manifest_path = registry_dir / "manifest.json"
+    override_path = registry_dir / GENERATED_OVERRIDE_NAME
+    _atomic_json_if_changed(manifest_path, _mount_manifest(sources), mode=0o644)
+    _atomic_json_if_changed(
+        override_path, _compose_override(manifest_path, sources), mode=0o600
+    )
+    _atomic_json_if_changed(registry_dir / "registry.json", registry)
+
+
+def _deploy(
+    registry_dir: Path,
+    context: dict[str, Any],
+    sources: list[dict[str, str | None]],
+    backend: dict[str, Any] | None,
+    *,
+    force_recreate: bool = False,
+) -> None:
+    _validate_sources(sources)
+    _validate_running_context(context, backend)
+    registry = {"version": 1, "context": context, "sources": sources}
+    registry_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(registry_dir, 0o700)
+    with tempfile.TemporaryDirectory(prefix=".tasknotes-stage-", dir=registry_dir) as stage_name:
+        stage = Path(stage_name)
+        stage_manifest = stage / "manifest.json"
+        stage_override = stage / GENERATED_OVERRIDE_NAME
+        _atomic_json(stage_manifest, _mount_manifest(sources), mode=0o644)
+        _atomic_json(stage_override, _compose_override(stage_manifest, sources), mode=0o600)
+        try:
+            _run(
+                _compose_arguments(context, stage_override) + ["config", "--format", "json"],
+                cwd=Path(context["project_directory"]),
+            )
+        except CommandError as error:
+            raise CommandError("Combined Compose validation failed; the running stack was not changed.") from error
+    _install_generated_files(registry_dir, registry, sources)
+    # Validate the exact final paths after atomic installation, before restarting anything.
+    try:
+        _run(
+            _compose_arguments(context, registry_dir / GENERATED_OVERRIDE_NAME) + ["config", "--format", "json"],
+            cwd=Path(context["project_directory"]),
+        )
+    except CommandError as error:
+        raise CommandError("Final Compose validation failed; the running stack was not changed. Use restore if generated files need recovery.") from error
+    _validate_sources(sources)
+    manifest_path = registry_dir / "manifest.json"
+    if (
+        not force_recreate
+        and _active_mounts_match(backend, registry, manifest_path)
+        and _active_manifest_matches(backend, sources)
+    ):
+        _wait_healthy(context)
+        _atomic_json_if_changed(registry_dir / "last-known-good.json", registry)
+        print("TaskNotes mounts and active manifest are unchanged; backend is healthy; recreation skipped.")
+        return
+    _run(
+        _compose_arguments(context, registry_dir / GENERATED_OVERRIDE_NAME)
+        + ["up", "--detach", "--no-deps", "--force-recreate", "backend"],
+        cwd=Path(context["project_directory"]),
+        capture=False,
+    )
+    _wait_healthy(context)
+    active = _container_for_project(context["project_name"])
+    if (
+        not _active_mounts_match(active, registry, manifest_path)
+        or not _active_manifest_matches(active, sources)
+    ):
+        raise CommandError("Backend is healthy but the active manifest or read-only folder mounts are inaccessible or mismatched; use restore after inspection.")
+    _atomic_json_if_changed(registry_dir / "last-known-good.json", registry)
+    print("Backend is healthy; the generated manifest and selected read-only folders are accessible.")
+    print("This verifies host mounts only; TaskNotes source freshness/readiness appears per integration in Integracje.")
+
+
+def _add(args: argparse.Namespace, registry_dir: Path) -> None:
+    existing = _registry_data(registry_dir)
+    context, backend = _context(args, existing)
+    previous_sources = _registry_sources(existing) if existing else _legacy_sources(backend)
+    task_root = _directory(args.task_root)
+    archive_root = _directory(args.archive) if args.archive else None
+    matching = next((row for row in previous_sources if row.get("task_root") == task_root), None)
+    if matching is None:
+        sources = list(previous_sources)
+        sources.append({"token": uuid.uuid4().hex, "task_root": task_root, "archive_root": archive_root})
+    else:
+        sources = [dict(row) for row in previous_sources]
+        target = next(row for row in sources if row.get("task_root") == task_root)
+        if args.archive:
+            target["archive_root"] = archive_root
+        elif args.no_archive:
+            target["archive_root"] = None
+    _validate_sources(sources)
+    registry_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Preserve a usable recovery baseline only after the live Compose context
+    # has been checked against the running backend.
+    _validate_running_context(context, backend)
+    os.chmod(registry_dir, 0o700)
+    if _read_json(registry_dir / "last-known-good.json") is None:
+        baseline = existing or {"version": 1, "context": context, "sources": previous_sources}
+        _atomic_json(registry_dir / "last-known-good.json", baseline)
+    _deploy(registry_dir, context, sources, backend)
+
+
+def _list(registry_dir: Path) -> None:
+    registry = _registry_data(registry_dir)
+    if registry is None:
+        print("No TaskNotes folders are registered.")
+        return
+    sources = _registry_sources(registry)
+    if not sources:
+        print("No TaskNotes folders are registered.")
+        return
+    for row in sources:
+        print(f"{row['token'][:8]}  tasks: {row['task_root']}")
+        if row.get("archive_root"):
+            print(f"          archive: {row['archive_root']}")
+
+
+def _apply(registry_dir: Path, args: argparse.Namespace) -> None:
+    registry = _registry_data(registry_dir)
+    if registry is None:
+        raise CommandError("No private TaskNotes registry exists; register a folder with add first.")
+    context, backend = _context(args, registry)
+    _deploy(registry_dir, context, _registry_sources(registry), backend)
+
+
+def _restore(registry_dir: Path, args: argparse.Namespace) -> None:
+    last_good = _read_json(registry_dir / "last-known-good.json")
+    if (
+        not isinstance(last_good, dict)
+        or last_good.get("version") != 1
+        or not isinstance(last_good.get("context"), dict)
+        or not isinstance(last_good.get("sources"), list)
+    ):
+        raise CommandError("No valid last-known-good TaskNotes configuration is available.")
+    context = _clean_context(last_good["context"])
+    explicit = _context_from_args(args)
+    if explicit is not None and explicit != context:
+        raise CommandError("Restore context differs from the saved last-known-good project; refusing to switch projects.")
+    backend = _container_for_project(context["project_name"])
+    _deploy(registry_dir, context, last_good["sources"], backend, force_recreate=True)
+    print("Restored the last-known-good generated mount configuration.")
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Register read-only TaskNotes folders in the current Compose project.")
+    parser.add_argument("--registry-dir", help="Private registry directory (default: .tasknotes-local in this checkout).")
+    parser.add_argument("--project-name", help="Existing Compose project name; required with explicit Compose files.")
+    parser.add_argument("--compose-file", action="append", help="Existing Compose file in the original order; repeat for overrides.")
+    parser.add_argument("--env-file", action="append", help="Original Compose interpolation environment file; repeat in order.")
+    parser.add_argument("--project-directory", help="Existing Compose project directory for .env and relative paths.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    add = commands.add_parser("add", help="Register a folder and safely apply the read-only mounts.")
+    add.add_argument("task_root")
+    add.add_argument("--archive")
+    add.add_argument("--no-archive", action="store_true", help="Remove an existing optional archive registration.")
+    commands.add_parser("list", help="List locally registered folders.")
+    commands.add_parser("apply", help="Revalidate and apply the private generated configuration.")
+    commands.add_parser("restore", help="Restore the last-known-good generated mount configuration.")
+    return parser
+
+
+def main() -> int:
+    parser = _parser()
+    args = parser.parse_args()
+    registry_dir = _registry_directory(args.registry_dir)
+    if args.command == "list":
+        _list(registry_dir)
+        return 0
+    try:
+        if args.command == "add":
+            if args.archive and args.no_archive:
+                raise CommandError("Use either --archive or --no-archive, not both.")
+            _add(args, registry_dir)
+        elif args.command == "apply":
+            _apply(registry_dir, args)
+        elif args.command == "restore":
+            _restore(registry_dir, args)
+        else:
+            parser.error("unsupported command")
+    except (CommandError, OSError) as error:
+        print(f"tasknotes-source: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

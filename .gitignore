@@ -8,4 +8,5 @@ __pycache__/
 /secrets/
 /data/
 /backend/data/
+.tasknotes-local/
 /secrets

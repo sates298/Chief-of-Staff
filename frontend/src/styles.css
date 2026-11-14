@@ -1354,27 +1354,104 @@ footer {
 .tasknotes-settings {
   margin-bottom: 16px;
 }
+.tasknotes-source-list {
+  display: grid;
+  gap: 12px;
+  margin-top: 16px;
+}
+.tasknotes-source-card {
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--soft);
+}
+.tasknotes-source-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.tasknotes-source-heading h3 {
+  margin: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.tasknotes-source-heading p {
+  margin: 5px 0 0;
+  color: var(--muted);
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
 .tasknotes-status-grid {
   display: grid;
-  grid-template-columns: minmax(130px, 0.4fr) minmax(0, 1fr);
+  grid-template-columns: minmax(110px, 0.4fr) minmax(0, 1fr);
   gap: 8px 14px;
-  padding: 13px;
-  margin-top: 16px;
+  padding: 12px;
+  margin: 12px 0 0;
   border: 1px solid var(--border);
   border-radius: 8px;
-  background: var(--soft);
+  background: var(--surface);
   font-size: 11px;
 }
-.tasknotes-status-grid span {
+.tasknotes-status-grid dt {
   color: var(--muted);
 }
-.tasknotes-status-grid strong {
+.tasknotes-status-grid dd {
   min-width: 0;
+  margin: 0;
   font-weight: 600;
   overflow-wrap: anywhere;
 }
 .tasknotes-path {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.tasknotes-source-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 12px;
+}
+.tasknotes-add-action {
+  display: flex;
+  justify-content: flex-start;
+  margin-top: 14px;
+}
+.tasknotes-empty {
+  margin: 14px 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.tasknotes-editor-heading {
+  margin-bottom: 2px;
+}
+.tasknotes-path-first {
+  grid-column: 1 / -1;
+}
+.tasknotes-advanced {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--soft);
+}
+.tasknotes-advanced summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 650;
+}
+.tasknotes-advanced > p {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.tasknotes-inline-toggle {
+  display: flex !important;
+  align-items: center;
+  gap: 8px !important;
+}
+.tasknotes-inline-toggle input {
+  accent-color: var(--accent);
 }
 .tasknotes-form {
   display: grid;
@@ -1434,36 +1511,6 @@ footer {
   min-height: 250px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
-}
-.tasknotes-mapping-help {
-  grid-column: 1 / -1;
-  padding: 12px 14px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--soft);
-  color: var(--muted);
-  font-size: 11px;
-  line-height: 1.55;
-}
-.tasknotes-mapping-help summary {
-  color: var(--text);
-  font-weight: 650;
-  cursor: pointer;
-}
-.tasknotes-mapping-help pre {
-  overflow-x: auto;
-  padding: 12px;
-  border-radius: 6px;
-  background: var(--surface);
-}
-.tasknotes-mapping-help code {
-  font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
-}
-.tasknotes-mapping-fields {
-  display: grid;
-  gap: 6px;
-  padding-left: 20px;
-  margin: 10px 0 0;
 }
 .tasknotes-unsaved {
   color: var(--muted);
@@ -1696,14 +1743,18 @@ footer {
     grid-template-columns: minmax(92px, 0.35fr) minmax(0, 1fr);
     gap: 9px 10px;
   }
+  .tasknotes-source-heading {
+    flex-wrap: wrap;
+  }
   .tasknotes-fields {
     grid-template-columns: 1fr;
   }
-  .tasknotes-fields .tasknotes-mappings {
+  .tasknotes-fields .tasknotes-mappings,
+  .tasknotes-path-first {
     grid-column: auto;
   }
   .tasknotes-status-grid {
-    grid-template-columns: minmax(105px, 0.4fr) minmax(0, 1fr);
+    grid-template-columns: minmax(86px, 0.4fr) minmax(0, 1fr);
     gap: 8px 10px;
   }
 }

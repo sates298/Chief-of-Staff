@@ -4,12 +4,13 @@ import json
 import os
 import sqlite3
 import stat
+import unicodedata
 from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Sequence
-from uuid import NAMESPACE_URL, uuid5
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from pydantic import ValidationError
 from app.domain.calendar_decisions import (
@@ -42,7 +43,7 @@ from app.domain.common import (
 )
 from app.domain.emails import EmailAddress, EmailMessage
 from app.domain.projects import Project
-from app.domain.tasknotes import TaskNotesConfiguration
+from app.domain.tasknotes import TaskNotesConfiguration, tasknotes_v1_mappings
 from app.domain.tasks import Task, TaskPriority, TaskProjectMapping
 
 
@@ -357,8 +358,209 @@ _MIGRATIONS: tuple[tuple[str, ...], ...] = (
         )""",
         "CREATE INDEX calendar_relationship_observation_time ON calendar_relationship_observations(observed_at)",
     ),
+    (
+        """CREATE TABLE tasknotes_sources (
+            integration_id TEXT PRIMARY KEY,
+            configuration_json TEXT NOT NULL,
+            scope_id TEXT NOT NULL,
+            revision INTEGER NOT NULL CHECK (revision >= 1),
+            preset_version TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )""",
+        """CREATE TABLE tasknotes_legacy_configurations (
+            quarantine_id INTEGER PRIMARY KEY,
+            configuration_json TEXT NOT NULL,
+            scope_id TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            reason TEXT NOT NULL
+        )""",
+        """INSERT INTO tasknotes_legacy_configurations
+            (configuration_json, scope_id, updated_at, reason)
+        SELECT configuration_json, scope_id, updated_at,
+               CASE
+                   WHEN json_valid(configuration_json) = 0 THEN 'malformed_json'
+                   WHEN json_type(configuration_json, '$') <> 'object' THEN 'not_object'
+                   WHEN COALESCE(json_type(configuration_json, '$.source_key'), '') <> 'text'
+                       THEN 'missing_source_key'
+                   WHEN trim(COALESCE(json_extract(configuration_json, '$.source_key'), '')) = ''
+                       THEN 'empty_source_key'
+                   ELSE 'incomplete_configuration'
+               END
+        FROM tasknotes_configuration
+        WHERE CASE
+            WHEN json_valid(configuration_json) = 0 THEN 0
+            ELSE json_type(configuration_json, '$') = 'object'
+                 AND COALESCE(json_type(configuration_json, '$.source_key'), '') = 'text'
+                 AND length(trim(COALESCE(json_extract(configuration_json, '$.source_key'), ''))) > 0
+                 AND COALESCE(json_type(configuration_json, '$.task_root'), '') = 'text'
+                 AND COALESCE(json_type(configuration_json, '$.mappings'), '') = 'object'
+        END = 0""",
+        """UPDATE source_states
+        SET phase = CASE WHEN phase = 'disabled' THEN 'disabled' ELSE 'error' END,
+            stale = 1,
+            error_code = CASE WHEN phase = 'disabled' THEN error_code
+                              ELSE 'tasknotes_legacy_configuration_quarantined' END
+        WHERE capability = 'tasks'
+          AND scope IN (SELECT scope_id FROM tasknotes_legacy_configurations)""",
+        """INSERT INTO tasknotes_sources (
+            integration_id, configuration_json, scope_id, revision,
+            preset_version, created_at, updated_at
+        )
+        SELECT json_extract(configuration_json, '$.source_key'), configuration_json,
+               scope_id, 1, 'legacy', updated_at, updated_at
+        FROM tasknotes_configuration
+        WHERE CASE
+            WHEN json_valid(configuration_json) = 0 THEN 0
+            ELSE json_type(configuration_json, '$') = 'object'
+                 AND COALESCE(json_type(configuration_json, '$.source_key'), '') = 'text'
+                 AND length(trim(COALESCE(json_extract(configuration_json, '$.source_key'), ''))) > 0
+                 AND COALESCE(json_type(configuration_json, '$.task_root'), '') = 'text'
+                 AND COALESCE(json_type(configuration_json, '$.mappings'), '') = 'object'
+        END = 1""",
+        """CREATE TABLE tasknotes_scope_namespaces (
+            integration_id TEXT NOT NULL,
+            scope_id TEXT NOT NULL,
+            namespace TEXT NOT NULL,
+            PRIMARY KEY (integration_id, scope_id)
+        )""",
+        """INSERT INTO tasknotes_scope_namespaces (integration_id, scope_id, namespace)
+        SELECT json_extract(configuration_json, '$.source_key'), scope_id, 'tasknotes'
+        FROM tasknotes_configuration
+        WHERE CASE
+            WHEN json_valid(configuration_json) = 0 THEN 0
+            ELSE json_type(configuration_json, '$') = 'object'
+                 AND COALESCE(json_type(configuration_json, '$.source_key'), '') = 'text'
+                 AND length(trim(COALESCE(json_extract(configuration_json, '$.source_key'), ''))) > 0
+                 AND COALESCE(json_type(configuration_json, '$.task_root'), '') = 'text'
+                 AND COALESCE(json_type(configuration_json, '$.mappings'), '') = 'object'
+        END = 1""",
+        "DROP TABLE tasknotes_configuration",
+        "CREATE INDEX tasknotes_sources_updated ON tasknotes_sources(updated_at)",
+    ),
+    (
+        """CREATE TABLE IF NOT EXISTS tasknotes_legacy_configurations (
+            quarantine_id INTEGER PRIMARY KEY,
+            configuration_json TEXT NOT NULL,
+            scope_id TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            reason TEXT NOT NULL
+        )""",
+        """INSERT INTO tasknotes_legacy_configurations
+            (configuration_json, scope_id, updated_at, reason)
+        SELECT legacy.configuration_json, legacy.scope_id, legacy.updated_at,
+               'legacy_identity_conflict_or_invalid'
+        FROM tasknotes_sources AS legacy
+        WHERE legacy.integration_id = 'legacy-tasknotes'
+          AND CASE
+              WHEN json_valid(legacy.configuration_json) = 0 THEN 0
+              ELSE json_type(legacy.configuration_json, '$') = 'object'
+                   AND COALESCE(json_type(legacy.configuration_json, '$.source_key'), '') = 'text'
+                   AND length(trim(COALESCE(json_extract(legacy.configuration_json, '$.source_key'), ''))) > 0
+                   AND COALESCE(json_type(legacy.configuration_json, '$.task_root'), '') = 'text'
+                   AND COALESCE(json_type(legacy.configuration_json, '$.mappings'), '') = 'object'
+                   AND NOT EXISTS (
+                       SELECT 1 FROM tasknotes_sources AS other
+                       WHERE other.integration_id =
+                             json_extract(legacy.configuration_json, '$.source_key')
+                         AND other.integration_id <> legacy.integration_id
+                   )
+                   AND NOT EXISTS (
+                       SELECT 1 FROM tasknotes_scope_namespaces AS other_namespace
+                       WHERE other_namespace.integration_id =
+                             json_extract(legacy.configuration_json, '$.source_key')
+                         AND other_namespace.scope_id = legacy.scope_id
+                         AND other_namespace.integration_id <> legacy.integration_id
+                   )
+          END = 0""",
+        """UPDATE source_states
+        SET phase = CASE WHEN phase = 'disabled' THEN 'disabled' ELSE 'error' END,
+            stale = 1,
+            error_code = CASE WHEN phase = 'disabled' THEN error_code
+                              ELSE 'tasknotes_legacy_configuration_quarantined' END
+        WHERE capability = 'tasks'
+          AND scope IN (
+              SELECT legacy.scope_id
+              FROM tasknotes_sources AS legacy
+              JOIN tasknotes_legacy_configurations AS quarantined
+                ON quarantined.scope_id = legacy.scope_id
+               AND quarantined.configuration_json = legacy.configuration_json
+              WHERE legacy.integration_id = 'legacy-tasknotes'
+          )""",
+        """DELETE FROM tasknotes_scope_namespaces
+        WHERE integration_id = 'legacy-tasknotes'
+          AND EXISTS (
+              SELECT 1 FROM tasknotes_sources AS legacy
+              WHERE legacy.integration_id = 'legacy-tasknotes'
+                AND CASE
+                    WHEN json_valid(legacy.configuration_json) = 0 THEN 0
+                    ELSE json_type(legacy.configuration_json, '$') = 'object'
+                         AND COALESCE(json_type(legacy.configuration_json, '$.source_key'), '') = 'text'
+                         AND length(trim(COALESCE(json_extract(legacy.configuration_json, '$.source_key'), ''))) > 0
+                         AND COALESCE(json_type(legacy.configuration_json, '$.task_root'), '') = 'text'
+                         AND COALESCE(json_type(legacy.configuration_json, '$.mappings'), '') = 'object'
+                         AND NOT EXISTS (
+                             SELECT 1 FROM tasknotes_sources AS other
+                             WHERE other.integration_id =
+                                   json_extract(legacy.configuration_json, '$.source_key')
+                               AND other.integration_id <> legacy.integration_id
+                         )
+                         AND NOT EXISTS (
+                             SELECT 1 FROM tasknotes_scope_namespaces AS other_namespace
+                             WHERE other_namespace.integration_id =
+                                   json_extract(legacy.configuration_json, '$.source_key')
+                               AND other_namespace.scope_id = legacy.scope_id
+                               AND other_namespace.integration_id <> legacy.integration_id
+                         )
+                END = 0
+          )""",
+        """DELETE FROM tasknotes_sources
+        WHERE integration_id = 'legacy-tasknotes'
+          AND CASE
+              WHEN json_valid(configuration_json) = 0 THEN 0
+              ELSE json_type(configuration_json, '$') = 'object'
+                   AND COALESCE(json_type(configuration_json, '$.source_key'), '') = 'text'
+                   AND length(trim(COALESCE(json_extract(configuration_json, '$.source_key'), ''))) > 0
+                   AND COALESCE(json_type(configuration_json, '$.task_root'), '') = 'text'
+                   AND COALESCE(json_type(configuration_json, '$.mappings'), '') = 'object'
+                   AND NOT EXISTS (
+                       SELECT 1 FROM tasknotes_sources AS other
+                       WHERE other.integration_id =
+                             json_extract(tasknotes_sources.configuration_json, '$.source_key')
+                         AND other.integration_id <> tasknotes_sources.integration_id
+                   )
+                   AND NOT EXISTS (
+                       SELECT 1 FROM tasknotes_scope_namespaces AS other_namespace
+                       WHERE other_namespace.integration_id =
+                             json_extract(tasknotes_sources.configuration_json, '$.source_key')
+                         AND other_namespace.scope_id = tasknotes_sources.scope_id
+                         AND other_namespace.integration_id <> tasknotes_sources.integration_id
+                   )
+          END = 0""",
+        """UPDATE tasknotes_scope_namespaces
+        SET integration_id = (
+            SELECT json_extract(configuration_json, '$.source_key')
+            FROM tasknotes_sources WHERE integration_id = 'legacy-tasknotes'
+        )
+        WHERE integration_id = 'legacy-tasknotes'
+          AND EXISTS (
+              SELECT 1 FROM tasknotes_sources AS legacy
+              WHERE legacy.integration_id = 'legacy-tasknotes'
+                AND json_valid(legacy.configuration_json) = 1
+                AND COALESCE(json_type(legacy.configuration_json, '$.source_key'), '') = 'text'
+                AND length(trim(COALESCE(json_extract(legacy.configuration_json, '$.source_key'), ''))) > 0
+          )""",
+        """UPDATE tasknotes_sources
+        SET integration_id = json_extract(configuration_json, '$.source_key')
+        WHERE integration_id = 'legacy-tasknotes'
+          AND json_valid(configuration_json) = 1
+          AND COALESCE(json_type(configuration_json, '$.source_key'), '') = 'text'
+          AND length(trim(COALESCE(json_extract(configuration_json, '$.source_key'), ''))) > 0""",
+    ),
 )
 
+TASKNOTES_SINGLETON_SCHEMA_VERSION = 4
+TASKNOTES_MULTI_SOURCE_SCHEMA_VERSION = 5
 SCHEMA_VERSION = len(_MIGRATIONS)
 
 
@@ -389,10 +591,128 @@ class TaskDetailSnapshot:
 
 @dataclass(frozen=True)
 class StoredTaskNotesConfiguration:
+    integration_id: str
     configuration: TaskNotesConfiguration
     scope_id: str
+    namespace: str
+    revision: int
+    preset_version: str
     updated_at: datetime
 
+
+class TaskNotesRevisionConflict(Exception):
+    pass
+
+
+class TaskNotesRootConflict(Exception):
+    pass
+
+
+class TaskNotesSourceLimitReached(Exception):
+    pass
+
+
+def _tasknotes_root_key(path: str) -> str:
+    normalized = os.path.normcase(os.path.normpath(path))
+    return unicodedata.normalize("NFC", normalized).casefold()
+
+
+def _tasknotes_roots_overlap(left: str, right: str) -> bool:
+    left_key, right_key = _tasknotes_root_key(left), _tasknotes_root_key(right)
+    return (
+        left_key == right_key
+        or left_key.startswith(right_key.rstrip(os.sep) + os.sep)
+        or right_key.startswith(left_key.rstrip(os.sep) + os.sep)
+    )
+
+
+def _validate_tasknotes_roots(
+    connection: sqlite3.Connection,
+    configuration: TaskNotesConfiguration,
+    *,
+    exclude_integration_id: str | None = None,
+) -> None:
+    if not configuration.enabled or configuration.task_root is None:
+        return
+    rows = connection.execute(
+        "SELECT integration_id, configuration_json FROM tasknotes_sources"
+    ).fetchall()
+    for row in rows:
+        if row["integration_id"] == exclude_integration_id:
+            continue
+        other = TaskNotesConfiguration.model_validate_json(row["configuration_json"])
+        if other.enabled and other.task_root is not None and _tasknotes_roots_overlap(
+            configuration.task_root, other.task_root
+        ):
+            raise TaskNotesRootConflict
+
+
+def _tasknotes_namespace(
+    connection: sqlite3.Connection, integration_id: str, scope_id: str
+) -> str:
+    row = connection.execute(
+        """SELECT namespace FROM tasknotes_scope_namespaces
+           WHERE integration_id = ? AND scope_id = ?""",
+        (integration_id, scope_id),
+    ).fetchone()
+    if row is not None:
+        return row["namespace"]
+    namespace = f"tasknotes:{scope_id}"
+    connection.execute(
+        """INSERT INTO tasknotes_scope_namespaces (integration_id, scope_id, namespace)
+           VALUES (?, ?, ?)""",
+        (integration_id, scope_id, namespace),
+    )
+    return namespace
+
+
+def _tasknotes_pending_state(
+    configuration: TaskNotesConfiguration,
+    scope_id: str,
+    previous: SourceState | None,
+    *,
+    disabled: bool = False,
+) -> SourceState:
+    account_id = configuration.source_key or "tasknotes"
+    return SourceState(
+        connection_id=f"tasknotes:{account_id}",
+        account_id=account_id,
+        capability="tasks",
+        scope=scope_id,
+        phase=SourcePhase.DISABLED if disabled else SourcePhase.PENDING,
+        last_attempt_at=previous.last_attempt_at if previous else None,
+        last_success_at=previous.last_success_at if previous else None,
+        stale=bool(previous and previous.last_success_at is not None),
+    )
+
+
+def _stored_tasknotes_configuration(
+    connection: sqlite3.Connection, row: sqlite3.Row
+) -> StoredTaskNotesConfiguration:
+    configuration = TaskNotesConfiguration.model_validate_json(row["configuration_json"])
+    preset_version = row["preset_version"]
+    if preset_version == "legacy":
+        expected = tasknotes_v1_mappings(
+            configuration.mappings.source_timezone or "Europe/Warsaw"
+        )
+        preset_version = (
+            "tasknotes-v1" if configuration.mappings == expected else "custom"
+        )
+        connection.execute(
+            "UPDATE tasknotes_sources SET preset_version = ? WHERE integration_id = ?",
+            (preset_version, row["integration_id"]),
+        )
+    return StoredTaskNotesConfiguration(
+        integration_id=row["integration_id"],
+        configuration=configuration,
+        scope_id=row["scope_id"],
+        namespace=_tasknotes_namespace(
+            connection, row["integration_id"], row["scope_id"]
+        ),
+        revision=row["revision"],
+        preset_version=preset_version,
+        updated_at=datetime.fromisoformat(row["updated_at"]),
+    )
 def _timestamp(value: datetime | None) -> str | None:
     return value.astimezone(UTC).isoformat() if value is not None else None
 
@@ -523,17 +843,33 @@ def _active_scopes(states: Sequence[SourceState]) -> set[tuple[str, str]]:
 
 
 def _tasknotes_scope_is_current(
-    connection: sqlite3.Connection, account_id: str, scope: str
+    connection: sqlite3.Connection,
+    integration_id: str,
+    account_id: str,
+    scope: str,
+    revision: int,
+    namespace: str,
 ) -> bool:
     row = connection.execute(
-        """SELECT configuration_json, scope_id
-           FROM tasknotes_configuration WHERE singleton_id = 1"""
+        """SELECT configuration_json, scope_id, revision
+           FROM tasknotes_sources WHERE integration_id = ?""",
+        (integration_id,),
     ).fetchone()
-    if row is None or row["scope_id"] != scope:
+    if (
+        row is None
+        or row["scope_id"] != scope
+        or row["revision"] != revision
+    ):
         return False
     configuration = TaskNotesConfiguration.model_validate_json(row["configuration_json"])
-    return configuration.enabled and configuration.source_key == account_id
-
+    if not configuration.enabled or configuration.source_key != account_id:
+        return False
+    namespace_row = connection.execute(
+        """SELECT namespace FROM tasknotes_scope_namespaces
+           WHERE integration_id = ? AND scope_id = ?""",
+        (integration_id, scope),
+    ).fetchone()
+    return namespace_row is not None and namespace_row["namespace"] == namespace
 def _validate_states(
     states: Sequence[SourceState],
     capability: str,
@@ -1128,6 +1464,8 @@ class SQLiteStore:
         namespace: str,
         scope: str,
         complete: bool,
+        tasknotes_integration_id: str | None = None,
+        tasknotes_revision: int | None = None,
         require_current_tasknotes_scope: bool = False,
     ) -> bool:
         """Write one task-source reconciliation; return False if the scope was deselected."""
@@ -1163,8 +1501,17 @@ class SQLiteStore:
         with closing(self._connect()) as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
-                if require_current_tasknotes_scope and not _tasknotes_scope_is_current(
-                    connection, account_id, scope
+                if require_current_tasknotes_scope and (
+                    tasknotes_integration_id is None
+                    or tasknotes_revision is None
+                    or not _tasknotes_scope_is_current(
+                        connection,
+                        tasknotes_integration_id,
+                        account_id,
+                        scope,
+                        tasknotes_revision,
+                        namespace,
+                    )
                 ):
                     connection.execute("ROLLBACK")
                     return False
@@ -1567,24 +1914,114 @@ class SQLiteStore:
         )
 
 
-    def tasknotes_configuration(self) -> StoredTaskNotesConfiguration | None:
+    def tasknotes_configurations(self) -> tuple[StoredTaskNotesConfiguration, ...]:
         self.initialize()
-        with closing(self._connect(create=False)) as connection:
-            row = connection.execute(
-                """SELECT configuration_json, scope_id, updated_at
-                   FROM tasknotes_configuration WHERE singleton_id = 1"""
-            ).fetchone()
-        if row is None:
-            return None
+        with closing(self._connect()) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                rows = connection.execute(
+                    """SELECT integration_id, configuration_json, scope_id,
+                              revision, preset_version, updated_at
+                       FROM tasknotes_sources ORDER BY created_at, integration_id"""
+                ).fetchall()
+                values = tuple(
+                    _stored_tasknotes_configuration(connection, row) for row in rows
+                )
+                connection.execute("COMMIT")
+                return values
+            except Exception:
+                connection.execute("ROLLBACK")
+                raise
+
+    def tasknotes_configuration(
+        self, integration_id: str
+    ) -> StoredTaskNotesConfiguration | None:
+        self.initialize()
+        with closing(self._connect()) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                row = connection.execute(
+                    """SELECT integration_id, configuration_json, scope_id,
+                              revision, preset_version, updated_at
+                       FROM tasknotes_sources WHERE integration_id = ?""",
+                    (integration_id,),
+                ).fetchone()
+                value = (
+                    _stored_tasknotes_configuration(connection, row)
+                    if row is not None
+                    else None
+                )
+                connection.execute("COMMIT")
+                return value
+            except Exception:
+                connection.execute("ROLLBACK")
+                raise
+
+    def create_tasknotes_configuration(
+        self,
+        integration_id: str,
+        configuration: TaskNotesConfiguration,
+        *,
+        preset_version: str,
+        updated_at: datetime | None = None,
+    ) -> StoredTaskNotesConfiguration:
+        value = TaskNotesConfiguration.model_validate(configuration)
+        if value.source_key is None or value.task_root is None:
+            raise ValueError("new TaskNotes sources require an identity and task root")
+        captured_at = (updated_at or datetime.now(UTC)).astimezone(UTC)
+        self.initialize()
+        with closing(self._connect()) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                count = connection.execute(
+                    "SELECT COUNT(*) FROM tasknotes_sources"
+                ).fetchone()[0]
+                if count >= 8:
+                    raise TaskNotesSourceLimitReached
+                _validate_tasknotes_roots(connection, value)
+                scope_id = _tasknotes_scope_id(value)
+                namespace = _tasknotes_namespace(connection, integration_id, scope_id)
+                timestamp = _timestamp(captured_at)
+                connection.execute(
+                    """INSERT INTO tasknotes_sources
+                       (integration_id, configuration_json, scope_id, revision,
+                        preset_version, created_at, updated_at)
+                       VALUES (?, ?, ?, 1, ?, ?, ?)""",
+                    (
+                        integration_id,
+                        value.model_dump_json(),
+                        scope_id,
+                        preset_version,
+                        timestamp,
+                        timestamp,
+                    ),
+                )
+                _upsert_states(
+                    connection,
+                    [_tasknotes_pending_state(value, scope_id, None, disabled=not value.enabled)],
+                )
+                connection.execute("COMMIT")
+            except Exception:
+                if connection.in_transaction:
+                    connection.execute("ROLLBACK")
+                raise
         return StoredTaskNotesConfiguration(
-            configuration=TaskNotesConfiguration.model_validate_json(row["configuration_json"]),
-            scope_id=row["scope_id"],
-            updated_at=datetime.fromisoformat(row["updated_at"]),
+            integration_id=integration_id,
+            configuration=value,
+            scope_id=scope_id,
+            namespace=namespace,
+            revision=1,
+            preset_version=preset_version,
+            updated_at=captured_at,
         )
 
     def save_tasknotes_configuration(
         self,
+        integration_id: str,
         configuration: TaskNotesConfiguration,
+        *,
+        expected_revision: int,
+        preset_version: str,
         updated_at: datetime | None = None,
     ) -> StoredTaskNotesConfiguration:
         value = TaskNotesConfiguration.model_validate(configuration)
@@ -1594,50 +2031,81 @@ class SQLiteStore:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 previous = connection.execute(
-                    """SELECT configuration_json, scope_id
-                       FROM tasknotes_configuration WHERE singleton_id = 1"""
+                    """SELECT integration_id, configuration_json, scope_id,
+                              revision, preset_version, updated_at
+                       FROM tasknotes_sources WHERE integration_id = ?""",
+                    (integration_id,),
                 ).fetchone()
-                old_config = (
-                    TaskNotesConfiguration.model_validate_json(previous["configuration_json"])
-                    if previous is not None
-                    else None
+                if previous is None:
+                    raise KeyError(integration_id)
+                if previous["revision"] != expected_revision:
+                    raise TaskNotesRevisionConflict
+                old_config = TaskNotesConfiguration.model_validate_json(
+                    previous["configuration_json"]
                 )
-                scope_id = _tasknotes_scope_id(value)
-                if (
-                    previous is not None
-                    and old_config is not None
-                    and _tasknotes_selection(old_config) == _tasknotes_selection(value)
+                if value.source_key != old_config.source_key:
+                    raise ValueError("TaskNotes source identity is immutable")
+                _validate_tasknotes_roots(
+                    connection, value, exclude_integration_id=integration_id
+                )
+                scope_id = (
+                    previous["scope_id"]
+                    if _tasknotes_selection(old_config) == _tasknotes_selection(value)
+                    else _tasknotes_scope_id(value)
+                )
+                namespace = _tasknotes_namespace(connection, integration_id, scope_id)
+                account_id = value.source_key or "tasknotes"
+                if scope_id != previous["scope_id"] or (
+                    old_config.enabled and not value.enabled
                 ):
-                    scope_id = previous["scope_id"]
-                changed_scope = previous is None or scope_id != previous["scope_id"]
-                if previous is not None and (
-                    changed_scope or (old_config is not None and old_config.enabled and not value.enabled)
-                ):
-                    old_source_key = old_config.source_key if old_config is not None else None
-                    if old_source_key is not None:
-                        connection.execute(
-                            """UPDATE source_states
-                               SET phase = 'disabled', stale = 1, error_code = NULL
-                               WHERE capability = 'tasks' AND account_id = ? AND scope = ?""",
-                            (old_source_key, previous["scope_id"]),
-                        )
+                    connection.execute(
+                        """UPDATE source_states SET phase = 'disabled', stale = 1,
+                                  error_code = NULL
+                           WHERE capability = 'tasks' AND account_id = ? AND scope = ?""",
+                        (old_config.source_key, previous["scope_id"]),
+                    )
+                prior_state_row = connection.execute(
+                    """SELECT * FROM source_states
+                       WHERE connection_id = ? AND capability = 'tasks' AND scope = ?""",
+                    (f"tasknotes:{account_id}", scope_id),
+                ).fetchone()
+                prior_state = _state(prior_state_row) if prior_state_row else None
+                revision = previous["revision"] + 1
+                timestamp = _timestamp(captured_at)
                 connection.execute(
-                    """INSERT INTO tasknotes_configuration
-                       (singleton_id, configuration_json, scope_id, updated_at)
-                       VALUES (1, ?, ?, ?)
-                       ON CONFLICT(singleton_id) DO UPDATE SET
-                           configuration_json=excluded.configuration_json,
-                           scope_id=excluded.scope_id,
-                           updated_at=excluded.updated_at""",
-                    (value.model_dump_json(), scope_id, _timestamp(captured_at)),
+                    """UPDATE tasknotes_sources
+                       SET configuration_json = ?, scope_id = ?, revision = ?,
+                           preset_version = ?, updated_at = ?
+                       WHERE integration_id = ?""",
+                    (
+                        value.model_dump_json(),
+                        scope_id,
+                        revision,
+                        preset_version,
+                        timestamp,
+                        integration_id,
+                    ),
+                )
+                _upsert_states(
+                    connection,
+                    [
+                        _tasknotes_pending_state(
+                            value, scope_id, prior_state, disabled=not value.enabled
+                        )
+                    ],
                 )
                 connection.execute("COMMIT")
             except Exception:
-                connection.execute("ROLLBACK")
+                if connection.in_transaction:
+                    connection.execute("ROLLBACK")
                 raise
         return StoredTaskNotesConfiguration(
+            integration_id=integration_id,
             configuration=value,
             scope_id=scope_id,
+            namespace=namespace,
+            revision=revision,
+            preset_version=preset_version,
             updated_at=captured_at,
         )
 

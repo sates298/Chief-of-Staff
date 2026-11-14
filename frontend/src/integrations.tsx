@@ -373,7 +373,10 @@ function HostInstructions({
     <aside className="integration-host-help" aria-label={copy.integrations.hostInstructions}>
       <h2>{copy.integrations.hostInstructions}</h2>
       {showClient && <p>{copy.integrations.clientInstructions}</p>}
-      {showClient && <code>{copy.integrations.composeCommand}</code>}
+      {showClient && <p>{copy.integrations.composeGuidance}</p>}
+      {(showClient || showKey || resetOnly) && (
+        <p>{copy.integrations.composeContextInstructions}</p>
+      )}
       {showKey && (
         <>
           <p>{keyUnavailable ? copy.integrations.keyUnavailable : copy.integrations.keyLocked}</p>

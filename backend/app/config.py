@@ -16,8 +16,7 @@ _SUPPORTED_ENV = {
     "COS_KEY_HANDOFF_PATH",
     "COS_PUBLIC_ORIGIN",
     "COS_TASKNOTES_RUNTIME",
-    "COS_TASKNOTES_MOUNTED_HOST_PATH",
-    "COS_TASKNOTES_MOUNTED_ARCHIVE_HOST_PATH",
+    "COS_TASKNOTES_MOUNT_MANIFEST",
     "COS_CALENDAR_DATA_ENABLED",
     "COS_CALENDAR_BACKUP_READY",
 }
@@ -35,8 +34,7 @@ class AppConfig(BaseModel):
     oauth_client_path: Path = Path("/run/secrets/google_oauth_client")
     public_origin: str = "http://127.0.0.1:8080"
     tasknotes_runtime: Literal["host", "docker"] = "host"
-    tasknotes_mounted_host_path: Path | None = None
-    tasknotes_mounted_archive_host_path: Path | None = None
+    tasknotes_mount_manifest: Path | None = None
     calendar_data_enabled: bool = False
     calendar_backup_ready: bool = False
 
@@ -64,34 +62,23 @@ class AppConfig(BaseModel):
             raise ValueError("credential paths must not be blank")
         return value
 
-    @field_validator(
-        "tasknotes_mounted_host_path",
-        "tasknotes_mounted_archive_host_path",
-        mode="before",
-    )
+    @field_validator("tasknotes_mount_manifest", mode="before")
     @classmethod
-    def tasknotes_mount_paths_are_absolute(cls, value: object) -> object:
+    def tasknotes_manifest_path_is_absolute(cls, value: object) -> object:
         if value is None:
             return None
         if not isinstance(value, (str, Path)):
-            raise ValueError("TaskNotes mounted host path must be absolute")
+            raise ValueError("TaskNotes mount manifest path must be absolute")
         path = Path(value)
         if not str(path).strip() or not path.is_absolute() or "\x00" in str(path):
-            raise ValueError("TaskNotes mounted host path must be absolute")
+            raise ValueError("TaskNotes mount manifest path must be absolute")
         return path
 
     @model_validator(mode="after")
-    def docker_mount_metadata_is_consistent(self) -> "AppConfig":
-        if (
-            self.tasknotes_runtime != "docker"
-            and (
-                self.tasknotes_mounted_host_path is not None
-                or self.tasknotes_mounted_archive_host_path is not None
-            )
-        ):
-            raise ValueError("TaskNotes mount metadata is only valid in Docker runtime")
+    def docker_manifest_metadata_is_consistent(self) -> "AppConfig":
+        if self.tasknotes_runtime != "docker" and self.tasknotes_mount_manifest is not None:
+            raise ValueError("TaskNotes mount manifest is only valid in Docker runtime")
         return self
-
     @field_validator("public_origin")
     @classmethod
     def public_origin_is_loopback_http(cls, value: str) -> str:
@@ -145,10 +132,7 @@ def load_config(environ: Mapping[str, str] | None = None) -> AppConfig:
         ),
         public_origin=values.get("COS_PUBLIC_ORIGIN") or "http://127.0.0.1:8080",
         tasknotes_runtime=values.get("COS_TASKNOTES_RUNTIME", "host"),
-        tasknotes_mounted_host_path=values.get("COS_TASKNOTES_MOUNTED_HOST_PATH"),
-        tasknotes_mounted_archive_host_path=values.get(
-            "COS_TASKNOTES_MOUNTED_ARCHIVE_HOST_PATH"
-        ),
+        tasknotes_mount_manifest=values.get("COS_TASKNOTES_MOUNT_MANIFEST"),
         calendar_data_enabled=_env_bool(values, "COS_CALENDAR_DATA_ENABLED"),
         calendar_backup_ready=_env_bool(values, "COS_CALENDAR_BACKUP_READY"),
     )
