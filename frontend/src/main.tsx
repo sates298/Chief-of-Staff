@@ -1050,6 +1050,8 @@ function TaskDetailDialog({
                 <dd>{detail.task.blocked ? copy.taskDetails.yes : copy.taskDetails.no}</dd>
                 <dt>{copy.taskDetails.project}</dt>
                 <dd>{detail.project?.name ?? copy.taskDetails.noProject}</dd>
+                <dt>{copy.taskDetails.sourceIntegration}</dt>
+                <dd>{detail.task.source.account_id}</dd>
                 {detail.task.deadline && (
                   <>
                     <dt>{copy.taskDetails.deadline}</dt>

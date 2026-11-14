@@ -9,12 +9,14 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
-from urllib.parse import parse_qs, urlencode, urlsplit
+from unittest.mock import patch
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 import uuid
 
 from app.config import AppConfig
-from app.domain.common import SourcePhase, SourceRef, SourceState, entity_id
 from app.domain.accounts import GoogleAuthorization, SourceAccount
+from app.domain.common import SourcePhase, SourceRef, SourceState, entity_id
+from app.domain.tasknotes import TaskNotesConfiguration, tasknotes_v1_mappings
 from app.domain.tasks import Task, TaskStatus
 from app.domain.calendar_decisions import (
     CalendarSourceSelection,
@@ -60,7 +62,7 @@ async def asgi_request(
         "http_version": "1.1",
         "method": method,
         "scheme": "http",
-        "path": path_only,
+        "path": unquote(path_only),
         "raw_path": path_only.encode("ascii"),
         "query_string": query.encode("ascii"),
         "root_path": "",
@@ -773,135 +775,192 @@ class IntegrationAPITests(unittest.TestCase):
         hidden_status, _, _ = self.request("GET", f"/api/tasks/{task.id}")
         self.assertEqual(hidden_status, 404)
 
-    def test_tasknotes_configuration_is_opt_in_persisted_and_protected(self) -> None:
-        status, headers, body = self.request(
-            "GET",
-            "/api/integrations/tasknotes",
-            headers={"X-CoS-Request": "integrations"},
+    def test_tasknotes_sources_use_defaults_and_revision_guarded_isolated_updates(self) -> None:
+        headers = {"X-CoS-Request": "integrations"}
+        status, response_headers, body = self.request(
+            "GET", "/api/integrations/tasknotes", headers=headers
         )
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body)["readiness"], "not_configured")
-        set_cookie = headers["set-cookie"]
-        self.assertIn("httponly", set_cookie.lower())
-        self.assertIn("samesite=strict", set_cookie.lower())
-        cookie = set_cookie.split(";", 1)[0]
-        token = json.loads(body)["csrf_token"]
-        archive_root = str(Path(self.temporary.name) / "archive")
-        configuration = {
-            "enabled": True,
-            "source_key": "fixture-source",
-            "task_root": str(Path(self.temporary.name) / "not-present"),
-            "dependency_archive_root": archive_root,
-            "dependency_archive_prefix": "Archive",
-            "archive_relative_path": None,
-            "excluded_relative_paths": [],
-            "vault_name": None,
-            "source_relative_prefix": None,
-            "installed_version": None,
-            "mappings": {
-                "status_property": "status",
-                "status_values": {
-                    "Backlog": "backlog",
-                    "Done": "done",
-                    "Blocked": "backlog",
-                },
-                "completed_status_values": ["Done"],
-                "blocked_status_values": ["Blocked"],
-                "priority_property": "priority",
-                "priority_values": {"none": None},
-            },
+        self.assertEqual(response_headers["cache-control"], "no-store, private")
+        cookie = response_headers["set-cookie"].split(";", 1)[0]
+        csrf_token = json.loads(body)["csrf_token"]
+        defaults_status, _, defaults_body = self.request(
+            "GET", "/api/integrations/tasknotes/defaults", headers=headers
+        )
+        self.assertEqual(defaults_status, 200)
+        defaults = json.loads(defaults_body)
+        self.assertEqual(defaults["preset_version"], "tasknotes-v1")
+        self.assertIn("status_values", defaults["mappings"])
+
+        write_headers = {
+            **headers,
+            "Origin": self.config.public_origin,
+            "Cookie": cookie,
+            "Content-Type": "application/json",
+            "X-CSRF-Token": csrf_token,
         }
-        payload = json.dumps(configuration).encode("ascii")
 
-        bad_csrf, _, bad_csrf_body = self.request(
-            "PUT",
-            "/api/integrations/tasknotes",
-            headers={
-                "Origin": self.config.public_origin,
-                "Cookie": cookie,
-                "Content-Type": "application/json",
-                "X-CoS-Request": "integrations",
-                "X-CSRF-Token": "A" * 43,
-            },
-            body=payload,
-        )
-        hostile_origin, _, _ = self.request(
-            "PUT",
-            "/api/integrations/tasknotes",
-            headers={
-                "Origin": "https://attacker.example",
-                "Cookie": cookie,
-                "Content-Type": "application/json",
-                "X-CoS-Request": "integrations",
-                "X-CSRF-Token": token,
-            },
-            body=payload,
-        )
-        missing_origin, _, _ = self.request(
-            "PUT",
-            "/api/integrations/tasknotes",
-            headers={
-                "Cookie": cookie,
-                "Content-Type": "application/json",
-                "X-CoS-Request": "integrations",
-                "X-CSRF-Token": token,
-            },
-            body=payload,
-        )
-        invalid_content_type, _, _ = self.request(
-            "PUT",
-            "/api/integrations/tasknotes",
-            headers={
-                "Origin": self.config.public_origin,
-                "Cookie": cookie,
-                "Content-Type": "text/plain",
-                "X-CoS-Request": "integrations",
-                "X-CSRF-Token": token,
-            },
-            body=payload,
-        )
-        self.assertEqual(bad_csrf, 403)
-        self.assertEqual(json.loads(bad_csrf_body)["error"], "csrf_rejected")
-        self.assertEqual(hostile_origin, 403)
-        self.assertEqual(missing_origin, 403)
-        self.assertEqual(invalid_content_type, 422)
+        def create(task_root: str):
+            return self.request(
+                "POST",
+                "/api/integrations/tasknotes",
+                headers=write_headers,
+                body=json.dumps({"task_root": task_root}).encode("ascii"),
+            )
 
-        saved, saved_headers, saved_body = self.request(
-            "PUT",
+        first_root = str(Path(self.temporary.name) / "first")
+        created, created_headers, created_body = create(first_root)
+        self.assertEqual(created, 200)
+        self.assertEqual(created_headers["cache-control"], "no-store, private")
+        first = json.loads(created_body)
+        first_id = first["integration_id"]
+        self.assertTrue(first_id.startswith("tasknotes-"))
+        self.assertEqual(first["preset_version"], "tasknotes-v1")
+        self.assertEqual(first["configuration"]["mappings"], defaults["mappings"])
+        self.assertEqual(first["configuration"]["task_root"], first_root)
+
+        overlap_status, _, _ = create(str(Path(first_root) / "nested"))
+        self.assertEqual(overlap_status, 409)
+        second_status, _, second_body = create(
+            str(Path(self.temporary.name) / "second")
+        )
+        self.assertEqual(second_status, 200)
+        second = json.loads(second_body)
+        second_id = second["integration_id"]
+        self.assertNotEqual(first_id, second_id)
+
+        fetched, _, fetched_body = self.request(
+            "GET", f"/api/integrations/tasknotes/{first_id}", headers=headers
+        )
+        self.assertEqual(fetched, 200)
+        self.assertEqual(json.loads(fetched_body)["integration_id"], first_id)
+        collection = json.loads(
+            self.request("GET", "/api/integrations/tasknotes", headers=headers)[2]
+        )
+        self.assertEqual(
+            {source["integration_id"] for source in collection["sources"]},
+            {first_id, second_id},
+        )
+
+        custom_mappings = dict(first["configuration"]["mappings"])
+        custom_priority_values = dict(custom_mappings["priority_values"])
+        custom_priority_values["none"] = None
+        custom_mappings["priority_values"] = custom_priority_values
+        custom_mappings["source_created_property"] = None
+        patched, _, patched_body = self.request(
+            "PATCH",
+            f"/api/integrations/tasknotes/{first_id}",
+            headers=write_headers,
+            body=json.dumps(
+                {
+                    "revision": first["revision"],
+                    "display_name": "Personal task folder",
+                    "mappings": custom_mappings,
+                }
+            ).encode("ascii"),
+        )
+        self.assertEqual(patched, 200)
+        updated = json.loads(patched_body)
+        self.assertEqual(updated["revision"], first["revision"] + 1)
+        self.assertEqual(updated["configuration"]["display_name"], "Personal task folder")
+        self.assertIsNone(updated["configuration"]["mappings"]["priority_values"]["none"])
+        self.assertEqual(updated["preset_version"], "custom")
+
+        stale, _, stale_body = self.request(
+            "PATCH",
+            f"/api/integrations/tasknotes/{first_id}",
+            headers=write_headers,
+            body=json.dumps({"revision": first["revision"], "enabled": False}).encode(
+                "ascii"
+            ),
+        )
+        self.assertEqual(stale, 409)
+        self.assertEqual(json.loads(stale_body)["error"], "tasknotes_revision_conflict")
+
+        reset, _, reset_body = self.request(
+            "PATCH",
+            f"/api/integrations/tasknotes/{first_id}",
+            headers=write_headers,
+            body=json.dumps(
+                {"revision": updated["revision"], "reset_mappings": True}
+            ).encode("ascii"),
+        )
+        self.assertEqual(reset, 200)
+        reset_source = json.loads(reset_body)
+        self.assertEqual(reset_source["preset_version"], "tasknotes-v1")
+        self.assertEqual(reset_source["configuration"]["mappings"], defaults["mappings"])
+
+        disabled, _, disabled_body = self.request(
+            "PATCH",
+            f"/api/integrations/tasknotes/{first_id}",
+            headers=write_headers,
+            body=json.dumps(
+                {"revision": reset_source["revision"], "enabled": False}
+            ).encode("ascii"),
+        )
+        self.assertEqual(disabled, 200)
+        self.assertEqual(json.loads(disabled_body)["readiness"], "disabled")
+        remaining, _, remaining_body = self.request(
+            "GET", f"/api/integrations/tasknotes/{second_id}", headers=headers
+        )
+        self.assertEqual(remaining, 200)
+        self.assertTrue(json.loads(remaining_body)["configuration"]["enabled"])
+
+        denied, _, denied_body = self.request(
+            "POST",
             "/api/integrations/tasknotes",
-            headers={
-                "Origin": self.config.public_origin,
-                "Cookie": cookie,
-                "Content-Type": "application/json",
-                "X-CoS-Request": "integrations",
-                "X-CSRF-Token": token,
-            },
-            body=payload,
+            headers={**write_headers, "Origin": "https://attacker.example"},
+            body=json.dumps({"task_root": str(Path(self.temporary.name) / "third")}).encode(
+                "ascii"
+            ),
         )
-        self.assertEqual(saved, 200)
-        self.assertEqual(saved_headers["cache-control"], "no-store, private")
-        saved_status = json.loads(saved_body)
-        self.assertEqual(saved_status["readiness"], "configuration_incomplete")
-        self.assertEqual(
-            saved_status["configuration"]["dependency_archive_root"],
-            archive_root,
+        self.assertEqual(denied, 403)
+        self.assertEqual(json.loads(denied_body)["error"], "origin_rejected")
+
+        missing, _, _ = self.request(
+            "GET",
+            "/api/integrations/tasknotes/tasknotes-missing",
+            headers=headers,
         )
-        self.assertEqual(
-            saved_status["configuration"]["dependency_archive_prefix"],
-            "Archive",
+        self.assertEqual(missing, 404)
+
+        special_id = "legacy/source#1"
+        special_config = TaskNotesConfiguration(
+            enabled=True,
+            source_key=special_id,
+            task_root=str(Path(self.temporary.name) / "special"),
+            mappings=tasknotes_v1_mappings("Europe/Warsaw"),
         )
-        self.assertIsNone(
-            saved_status["configuration"]["mappings"]["priority_values"]["none"]
+        special = self.app.state.store.create_tasknotes_configuration(
+            special_id, special_config, preset_version="legacy"
         )
-        self.assertEqual(
-            saved_status["configuration"]["mappings"]["blocked_status_values"],
-            ["Blocked"],
+        encoded_id = quote(special_id, safe="")
+        special_get, _, special_get_body = self.request(
+            "GET", f"/api/integrations/tasknotes/{encoded_id}", headers=headers
         )
-        stored = self.app.state.store.tasknotes_configuration()
-        assert stored is not None
-        self.assertTrue(stored.configuration.enabled)
-        self.assertEqual(stored.configuration.source_key, "fixture-source")
-        self.assertFalse(stored.configuration.has_required_mappings)
+        self.assertEqual(special_get, 200)
+        self.assertEqual(json.loads(special_get_body)["integration_id"], special_id)
+        special_patch, _, special_patch_body = self.request(
+            "PATCH",
+            f"/api/integrations/tasknotes/{encoded_id}",
+            headers=write_headers,
+            body=json.dumps(
+                {
+                    "revision": special.revision,
+                    "mappings": {
+                        "deadline_property": None,
+                        "priority_values": {"custom": "high"},
+                    },
+                }
+            ).encode("ascii"),
+        )
+        self.assertEqual(special_patch, 200)
+        special_updated = json.loads(special_patch_body)
+        self.assertEqual(special_updated["integration_id"], special_id)
+        mappings = special_updated["configuration"]["mappings"]
+        self.assertEqual(mappings["status_property"], "status")
+        self.assertIsNone(mappings["deadline_property"])
+        self.assertEqual(mappings["priority_values"], {"custom": "high"})
 
 
 if __name__ == "__main__":

@@ -745,25 +745,37 @@ def _parse_link(value: str) -> _ParsedLink:
     return _ParsedLink(raw.split("#", 1)[0], "plain")
 
 
-def _normalise_project_target(link: _ParsedLink, source_location: str, prefix: str) -> str:
+def _normalise_project_target(
+    link: _ParsedLink,
+    source_location: str,
+    *,
+    source_relative_prefix: str | None,
+) -> str:
     target = link.target.strip()
     if not target:
         raise TaskNotesReadError("invalid_project")
+    unknown_qualified_wikilink = (
+        source_relative_prefix is None
+        and link.format == "wikilink"
+        and "/" in target
+        and not target.startswith(("./", "../"))
+    )
     if link.format == "wikilink" and not target.startswith(("/", "./", "../")) and "/" not in target:
         normalized = target
     else:
-        full_source_path = posixpath.join(prefix, source_location)
         if target.startswith("/"):
             candidate = target.lstrip("/")
         elif link.format == "wikilink" and "/" in target and not target.startswith(("./", "../")):
             candidate = target
         else:
-            candidate = posixpath.join(posixpath.dirname(full_source_path), target)
+            candidate = posixpath.join(posixpath.dirname(source_location), target)
         normalized = posixpath.normpath(candidate)
         if normalized == ".." or normalized.startswith("../") or normalized.startswith("/"):
             raise TaskNotesReadError("project_path_out_of_scope")
     if normalized.lower().endswith(".md"):
         normalized = normalized[:-3]
+    if unknown_qualified_wikilink:
+        return f"vault:{normalized}"
     return f"path:{normalized}" if "/" in normalized else f"name:{normalized}"
 
 
@@ -782,7 +794,7 @@ def _project_from_frontmatter(
     account_id: str,
     namespace: str,
     source_location: str,
-    source_prefix: str,
+    source_relative_prefix: str | None,
 ) -> tuple[Project | None, TaskProjectMapping | None]:
     property_name = mappings.project_property
     if property_name is None or property_name not in frontmatter or frontmatter[property_name] is None:
@@ -797,7 +809,11 @@ def _project_from_frontmatter(
         raise TaskNotesReadError("unsupported_project")
     raw_link = values[0]
     link = _parse_link(raw_link)
-    project_ref = _normalise_project_target(link, source_location, source_prefix)
+    project_ref = _normalise_project_target(
+        link,
+        source_location,
+        source_relative_prefix=source_relative_prefix,
+    )
     project_id = str(uuid5(NAMESPACE_URL, f"tasknotes-project\x00{account_id}\x00{namespace}\x00{project_ref}"))
     alias = raw_link[2:-2].split("|", 1)[1].strip() if raw_link.startswith("[[") and "|" in raw_link else None
     project = Project(id=project_id, name=_project_name(project_ref, alias), display_color=None)
@@ -852,32 +868,33 @@ def _dependency_values(frontmatter: dict[str, Any], mappings: TaskNotesMappings)
 def _vault_relative_target(
     link: _ParsedLink,
     source_location: str,
-    source_prefix: str,
-) -> str | None:
+    source_prefix: str | None,
+) -> tuple[str, bool] | None:
     target = link.target.strip()
     if not target or "://" in target or "\\" in target:
         return None
-    full_source_path = posixpath.join(source_prefix, source_location)
-    if target.startswith("/"):
+    vault_qualified = target.startswith("/") or (
+        link.format == "wikilink"
+        and "/" in target
+        and not target.startswith(("./", "../"))
+    )
+    if vault_qualified:
         candidate = target.lstrip("/")
-    elif link.format == "wikilink" and "/" in target and not target.startswith(("./", "../")):
-        candidate = target
-    elif link.format == "wikilink" and "/" not in target:
-        return None
     else:
+        full_source_path = posixpath.join(source_prefix or "", source_location)
         candidate = posixpath.join(posixpath.dirname(full_source_path), target)
     normalized = posixpath.normpath(candidate)
     if normalized in {".", ".."} or normalized.startswith("../") or normalized.startswith("/"):
         raise TaskNotesReadError("dependency_path_traversal")
     if not normalized.lower().endswith(".md"):
         normalized += ".md"
-    return normalized
+    return normalized, vault_qualified
 
 
 def _resolve_dependency(
     raw_link: str,
     source_location: str,
-    source_prefix: str,
+    source_prefix: str | None,
     archive_prefix: str | None,
     task_by_path: dict[str, _Candidate],
     tasks_by_basename: dict[str, list[_Candidate]],
@@ -909,9 +926,31 @@ def _resolve_dependency(
             archive_name += ".md"
         return None, archive.completed(archive_name, mappings)
 
-    target = _vault_relative_target(link, source_location, source_prefix)
-    if target is None:
+    resolved = _vault_relative_target(link, source_location, source_prefix)
+    if resolved is None:
         raise TaskNotesReadError("invalid_task_link")
+    target, vault_qualified = resolved
+    if not vault_qualified:
+        relative = target
+        if source_prefix is not None:
+            if not _under_prefix(target, source_prefix):
+                raise TaskNotesReadError("dependency_out_of_scope")
+            relative = target[len(source_prefix) + 1 :] if source_prefix else target
+        blocker = task_by_path.get(relative)
+        if blocker is not None:
+            return (
+                blocker.task.id,
+                blocker.source_status in mappings.completed_status_values,
+            )
+        raise TaskNotesReadError("unresolved_dependency")
+
+    if archive_prefix is not None and _under_prefix(target, archive_prefix):
+        if archive is None:
+            raise TaskNotesReadError("dependency_out_of_scope")
+        relative = target[len(archive_prefix) + 1 :] if archive_prefix else target
+        return None, archive.completed(relative, mappings)
+    if source_prefix is None:
+        raise TaskNotesReadError("dependency_out_of_scope")
     if _under_prefix(target, source_prefix):
         relative = target[len(source_prefix) + 1 :] if source_prefix else target
         blocker = task_by_path.get(relative)
@@ -920,19 +959,8 @@ def _resolve_dependency(
                 blocker.task.id,
                 blocker.source_status in mappings.completed_status_values,
             )
-        if archive_prefix is not None and _under_prefix(target, archive_prefix):
-            if archive is None:
-                raise TaskNotesReadError("dependency_out_of_scope")
-            archive_relative = target[len(archive_prefix) + 1 :]
-            return None, archive.completed(archive_relative, mappings)
         raise TaskNotesReadError("unresolved_dependency")
-    if archive_prefix is not None and _under_prefix(target, archive_prefix):
-        if archive is None:
-            raise TaskNotesReadError("dependency_out_of_scope")
-        relative = target[len(archive_prefix) + 1 :]
-        return None, archive.completed(relative, mappings)
     raise TaskNotesReadError("dependency_out_of_scope")
-
 
 def _task_file(frontmatter: dict[str, Any], body: str, mappings: TaskNotesMappings) -> bool:
     if mappings.task_detection_method == "property":
@@ -968,6 +996,7 @@ class TaskNotesReader:
         scope_id: str,
         observed_at: datetime | None = None,
         dependency_archive_root: Path | None = None,
+        namespace: str = TASKNOTES_NAMESPACE,
     ) -> TaskNotesScan:
         captured_at = (observed_at or datetime.now(UTC)).astimezone(UTC)
         if (
@@ -975,8 +1004,6 @@ class TaskNotesReader:
             or configuration.source_key is None
             or configuration.task_root is None
             or not configuration.has_required_mappings
-            or configuration.vault_name is None
-            or configuration.source_relative_prefix is None
             or (
                 dependency_archive_root is not None
                 and configuration.dependency_archive_root is None
@@ -1211,9 +1238,9 @@ class TaskNotesReader:
                     frontmatter,
                     mappings,
                     account_id=configuration.source_key,
-                    namespace=TASKNOTES_NAMESPACE,
+                    namespace=namespace,
                     source_location=relative_path,
-                    source_prefix=configuration.source_relative_prefix,
+                    source_relative_prefix=configuration.source_relative_prefix,
                 )
                 title = _title(_FileData(relative_path, frontmatter, body), mappings)
                 deadline = None
@@ -1230,15 +1257,22 @@ class TaskNotesReader:
                 source_updated_at = _property_time(frontmatter, mappings.source_updated_property, mappings.source_timezone)
                 dependencies = _dependency_values(frontmatter, mappings)
                 source_location = relative_path
-                file_in_vault = posixpath.join(configuration.source_relative_prefix, source_location)
-                source_url = "obsidian://open?" + urlencode(
-                    {"vault": configuration.vault_name, "file": file_in_vault},
-                    quote_via=quote,
-                )
+                source_url = None
+                if (
+                    configuration.vault_name is not None
+                    and configuration.source_relative_prefix is not None
+                ):
+                    file_in_vault = posixpath.join(
+                        configuration.source_relative_prefix, source_location
+                    )
+                    source_url = "obsidian://open?" + urlencode(
+                        {"vault": configuration.vault_name, "file": file_in_vault},
+                        quote_via=quote,
+                    )
                 source = SourceRef(
                     account_id=configuration.source_key,
                     resource_kind="task",
-                    namespace=TASKNOTES_NAMESPACE,
+                    namespace=namespace,
                     external_id=external_id,
                     source_url=source_url,
                 )

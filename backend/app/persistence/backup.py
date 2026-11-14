@@ -12,7 +12,12 @@ from pathlib import Path
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from app.persistence.sqlite import SCHEMA_VERSION
+from app.persistence.sqlite import (
+    SCHEMA_VERSION,
+    TASKNOTES_MULTI_SOURCE_SCHEMA_VERSION,
+    TASKNOTES_SINGLETON_SCHEMA_VERSION,
+    SQLiteStore,
+)
 
 _REQUIRED_TABLES = {
     "projects",
@@ -21,8 +26,9 @@ _REQUIRED_TABLES = {
     "source_states",
     "task_records",
     "task_bodies",
-    "task_project_mappings",
-    "tasknotes_configuration",
+    "tasknotes_sources",
+    "tasknotes_scope_namespaces",
+    "tasknotes_legacy_configurations",
     "calendars",
     "calendar_events",
     "calendar_discovery",
@@ -53,21 +59,70 @@ def _connect_read_only(path: Path) -> sqlite3.Connection:
     return connection
 
 
-def _validate_database(connection: sqlite3.Connection) -> None:
+def _validate_database(
+    connection: sqlite3.Connection, *, allow_older: bool = False
+) -> None:
     integrity = connection.execute("PRAGMA integrity_check").fetchone()
     if integrity is None or integrity[0] != "ok":
         raise ValueError("SQLite integrity check failed")
     if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
         raise ValueError("SQLite foreign-key check failed")
-    if connection.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+    version = connection.execute("PRAGMA user_version").fetchone()[0]
+    if version > SCHEMA_VERSION or (
+        version != SCHEMA_VERSION and not allow_older
+    ):
         raise ValueError("database schema is not current")
     tables = {
         row[0]
         for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
     }
-    if not _REQUIRED_TABLES.issubset(tables):
+    required = set(_REQUIRED_TABLES)
+    if allow_older:
+        if version < 2:
+            required.difference_update(
+                {"task_bodies", "task_project_mappings", "tasknotes_configuration"}
+            )
+        if version < 3:
+            required.difference_update(
+                {
+                    "calendar_discovery",
+                    "calendar_selections",
+                    "calendar_sync_generation",
+                    "calendar_tombstones",
+                    "calendar_event_observations",
+                }
+            )
+        if version < 4:
+            required.difference_update(
+                {
+                    "calendar_preferences",
+                    "calendar_relationship_decisions",
+                    "calendar_rule_settings",
+                    "calendar_decision_sources",
+                    "calendar_relationship_observations",
+                }
+            )
+        if version < TASKNOTES_SINGLETON_SCHEMA_VERSION:
+            required.difference_update(
+                {
+                    "tasknotes_sources",
+                    "tasknotes_scope_namespaces",
+                    "tasknotes_legacy_configurations",
+                }
+            )
+        elif version == TASKNOTES_SINGLETON_SCHEMA_VERSION:
+            required.difference_update(
+                {
+                    "tasknotes_sources",
+                    "tasknotes_scope_namespaces",
+                    "tasknotes_legacy_configurations",
+                }
+            )
+            required.add("tasknotes_configuration")
+        elif version == TASKNOTES_MULTI_SOURCE_SCHEMA_VERSION:
+            required.discard("tasknotes_legacy_configurations")
+    if not required.issubset(tables):
         raise ValueError("database is not a Chief of Staff application database")
-
 
 def _private_directory(path: Path) -> Path:
     if path.is_symlink():
@@ -204,7 +259,7 @@ def restore_backup(
     captured = (now or datetime.now(UTC)).astimezone(UTC)
 
     with closing(_connect_read_only(source_path)) as source:
-        _validate_database(source)
+        _validate_database(source, allow_older=True)
         descriptor, temporary_name = tempfile.mkstemp(
             prefix=f".{destination_path.name}-restore-", suffix=".tmp", dir=destination_path.parent
         )
@@ -213,8 +268,11 @@ def restore_backup(
         temporary = Path(temporary_name)
         try:
             with closing(sqlite3.connect(temporary, timeout=5)) as destination:
-                destination.row_factory = sqlite3.Row
                 source.backup(destination)
+            # Apply append-only schema migrations before validating the restored copy.
+            SQLiteStore(temporary).initialize()
+            with closing(sqlite3.connect(temporary, timeout=5)) as destination:
+                destination.row_factory = sqlite3.Row
                 destination.execute("PRAGMA foreign_keys = ON")
                 destination.execute("BEGIN IMMEDIATE")
                 destination.execute(

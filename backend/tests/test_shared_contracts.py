@@ -97,18 +97,22 @@ class SharedContractTests(unittest.TestCase):
             load_config({"COS_TIMEZONE": ""}).timezone, "Europe/Warsaw"
         )
         self.assertEqual(load_config({"COS_TIMEZONE": "UTC"}).timezone, "UTC")
-        archive_config = load_config(
+        docker_config = load_config(
             {
                 "COS_TASKNOTES_RUNTIME": "docker",
-                "COS_TASKNOTES_MOUNTED_ARCHIVE_HOST_PATH": "/tmp/archive",
+                "COS_TASKNOTES_MOUNT_MANIFEST": "/run/tasknotes/manifest.json",
             }
         )
         self.assertEqual(
-            archive_config.tasknotes_mounted_archive_host_path,
-            Path("/tmp/archive"),
+            docker_config.tasknotes_mount_manifest,
+            Path("/run/tasknotes/manifest.json"),
         )
         with self.assertRaises(ValidationError):
-            AppConfig(tasknotes_mounted_archive_host_path=Path("/tmp/archive"))
+            AppConfig(tasknotes_mount_manifest=Path("/tmp/manifest.json"))
+        with self.assertRaises(ValueError):
+            load_config(
+                {"COS_TASKNOTES_MOUNTED_ARCHIVE_HOST_PATH": "/tmp/archive"}
+            )
 
         with self.assertRaises(ValueError):
             load_config({"COS_GMAIL_TOKEN": "not-a-supported-setting"})
