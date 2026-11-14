@@ -31,26 +31,48 @@ def validate_date_only(value: object) -> object:
 
 
 class SourceRef(StrictModel):
-    account_id: str
+    account_id: str | None = None
+    instance_id: str | None = None
     resource_kind: str
     namespace: str
     external_id: str
     source_url: str | None = None
 
-    @field_validator("account_id", "resource_kind", "namespace", "external_id")
+    @field_validator("account_id", "instance_id", "resource_kind", "namespace", "external_id")
     @classmethod
-    def identity_is_nonblank(cls, value: str) -> str:
-        return _nonblank(value)
+    def identity_is_nonblank(cls, value: str | None) -> str | None:
+        return _nonblank(value) if value is not None else None
+
+    @model_validator(mode="after")
+    def validate_owner(self) -> SourceRef:
+        if (self.account_id is None) == (self.instance_id is None):
+            raise ValueError("source must have exactly one account or instance owner")
+        return self
 
 
 def entity_id(source: SourceRef) -> str:
     """Return a stable UUID5 for the complete source identity tuple."""
     identity = json.dumps(
-        [source.account_id, source.resource_kind, source.namespace, source.external_id],
+        [
+            source.account_id,
+            source.resource_kind,
+            source.namespace,
+            source.external_id,
+        ]
+        if source.account_id is not None
+        else [
+            "instance",
+            source.instance_id,
+            source.resource_kind,
+            source.namespace,
+            source.external_id,
+        ],
         ensure_ascii=False,
         separators=(",", ":"),
     )
     return str(uuid5(NAMESPACE_URL, identity))
+
+
 
 
 class DateValue(StrictModel):

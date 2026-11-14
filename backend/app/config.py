@@ -19,6 +19,7 @@ _SUPPORTED_ENV = {
     "COS_TASKNOTES_MOUNT_MANIFEST",
     "COS_CALENDAR_DATA_ENABLED",
     "COS_CALENDAR_BACKUP_READY",
+    "COS_ISSUE_CA_BUNDLE_DIRECTORY",
 }
 
 _DEFAULT_TIMEZONE = "Europe/Warsaw"
@@ -37,6 +38,7 @@ class AppConfig(BaseModel):
     tasknotes_mount_manifest: Path | None = None
     calendar_data_enabled: bool = False
     calendar_backup_ready: bool = False
+    issue_ca_bundle_directory: Path | None = None
 
     @field_validator("sqlite_path", mode="before")
     @classmethod
@@ -72,6 +74,17 @@ class AppConfig(BaseModel):
         path = Path(value)
         if not str(path).strip() or not path.is_absolute() or "\x00" in str(path):
             raise ValueError("TaskNotes mount manifest path must be absolute")
+        return path
+    @field_validator("issue_ca_bundle_directory", mode="before")
+    @classmethod
+    def issue_ca_directory_is_absolute(cls, value: object) -> object:
+        if value is None or value == "":
+            return None
+        if not isinstance(value, (str, Path)):
+            raise ValueError("issue CA directory must be an absolute path")
+        path = Path(value)
+        if not str(path).strip() or not path.is_absolute() or "\x00" in str(path):
+            raise ValueError("issue CA directory must be an absolute path")
         return path
 
     @model_validator(mode="after")
@@ -135,4 +148,5 @@ def load_config(environ: Mapping[str, str] | None = None) -> AppConfig:
         tasknotes_mount_manifest=values.get("COS_TASKNOTES_MOUNT_MANIFEST"),
         calendar_data_enabled=_env_bool(values, "COS_CALENDAR_DATA_ENABLED"),
         calendar_backup_ready=_env_bool(values, "COS_CALENDAR_BACKUP_READY"),
+        issue_ca_bundle_directory=values.get("COS_ISSUE_CA_BUNDLE_DIRECTORY"),
     )

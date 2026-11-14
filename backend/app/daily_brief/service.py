@@ -195,6 +195,10 @@ def _task_groups(
     for task in tasks:
         if task.status in (TaskStatus.DONE, TaskStatus.CANCELED):
             continue
+        if task.source.instance_id is not None:
+            if task.status == TaskStatus.IN_PROGRESS:
+                today.append(task)
+            continue
         if task.status == TaskStatus.UNKNOWN:
             pending_rules.append(task)
             continue
@@ -248,8 +252,9 @@ def _task_metric(
     stale: bool,
     today: list[TaskItem],
     pending_rules: list[TaskItem],
+    issue_exact: bool,
 ) -> Metric:
-    if pending_rules:
+    if pending_rules or not issue_exact:
         return Metric(
             value=None,
             availability=Availability.PARTIAL
@@ -670,14 +675,7 @@ def compose_daily_brief(config: AppConfig, store: SQLiteStore) -> DailyBrief:
     timezone = config.timezone
     local_day = captured_at.astimezone(ZoneInfo(timezone)).date() if timezone else None
 
-    active_task_project_ids = sorted(
-        {
-            task.project_id
-            for task in snapshot.tasks.items
-            if task.project_id is not None
-            and task.status not in (TaskStatus.DONE, TaskStatus.CANCELED)
-        }
-    )
+    active_task_project_ids = list(snapshot.active_task_project_ids)
     today_tasks, optional_tasks, future_tasks, pending_rule_tasks = _task_groups(
         snapshot.tasks.items, local_day, timezone
     )
@@ -685,13 +683,19 @@ def compose_daily_brief(config: AppConfig, store: SQLiteStore) -> DailyBrief:
     optional = [_task_item(task) for task in optional_tasks]
     future = [_task_item(task) for task in future_tasks]
     pending_rules = [_task_item(task) for task in pending_rule_tasks]
-    task_has_items = bool(snapshot.tasks.items)
     task_availability = snapshot.tasks.availability
-    if pending_rules and task_availability == Availability.READY:
+    if (
+        (pending_rules or not snapshot.issue_coverage.exact_eligibility)
+        and task_availability == Availability.READY
+    ):
         task_availability = Availability.PARTIAL
     task_reason = (
         ReasonCode.TASK_RULES_NOT_CONFIGURED
         if any(task.status == TaskStatus.UNKNOWN for task in pending_rule_tasks)
+        or (
+            snapshot.issue_coverage.selected_scopes > 0
+            and not snapshot.issue_coverage.exact_eligibility
+        )
         else ReasonCode.TIMEZONE_REQUIRED
         if pending_rule_tasks and timezone is None
         else None
@@ -743,6 +747,7 @@ def compose_daily_brief(config: AppConfig, store: SQLiteStore) -> DailyBrief:
         _stale(snapshot.tasks.source_states),
         today,
         pending_rules,
+        snapshot.issue_coverage.exact_eligibility,
     )
     calendar_stale = _stale(snapshot.events.source_states)
     event_metric = _count_metric(

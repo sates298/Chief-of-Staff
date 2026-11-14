@@ -258,6 +258,33 @@ class IntegrationAPITests(unittest.TestCase):
             "Content-Type": "application/json",
         }
 
+    def test_issue_status_has_origin_guards_and_no_store_response(self) -> None:
+        missing_header, _, missing_body = self.request("GET", "/api/integrations/issues")
+        self.assertEqual(missing_header, 403)
+        self.assertEqual(json.loads(missing_body)["error"], "integration_request_header_required")
+
+        status, headers, body = self.request(
+            "GET",
+            "/api/integrations/issues",
+            headers={"X-CoS-Request": "integrations"},
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("no-store", headers["cache-control"])
+        payload = json.loads(body)
+        self.assertEqual(payload["connections"], [])
+        self.assertEqual(payload["repositories"], [])
+
+        stale_origin, _, stale_body = self.request(
+            "GET",
+            "/api/integrations/issues",
+            headers={
+                "X-CoS-Request": "integrations",
+                "Origin": "https://attacker.example",
+            },
+        )
+        self.assertEqual(stale_origin, 403)
+        self.assertEqual(json.loads(stale_body)["error"], "origin_rejected")
+
     def test_missing_key_and_client_leave_health_and_source_free_brief_usable(self) -> None:
         health, _, health_body = self.request("GET", "/api/health")
         brief, brief_headers, brief_body = self.request(
@@ -746,6 +773,8 @@ class IntegrationAPITests(unittest.TestCase):
         self.assertIsNone(detail["task"]["priority"])
         self.assertEqual(detail["task"]["source_priority"], "none")
         self.assertIsNone(detail["task"]["source"]["source_url"])
+        self.assertEqual(len(detail["source_states"]), 1)
+        self.assertNotIn("source_state", detail)
 
         brief_status, _, brief_body = self.request(
             "GET",

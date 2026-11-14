@@ -1140,6 +1140,273 @@ footer {
 .calendar-agenda-content {
   min-width: 0;
 }
+.issue-integration-panel {
+  margin-top: 24px;
+}
+.issue-provider-cards {
+  margin-top: 16px;
+}
+.issue-provider-card > h2 {
+  margin-top: 0;
+}
+.issue-form,
+.issue-config-panel,
+.issue-project-token-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 13px;
+  margin-top: 16px;
+}
+.issue-form label,
+.issue-config-panel label,
+.issue-project-token-form label,
+.issue-policy label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.issue-form input:not([type="checkbox"]),
+.issue-form select,
+.issue-config-panel input,
+.issue-config-panel select,
+.issue-project-token-form input,
+.issue-policy input:not([type="checkbox"]) {
+  width: 100%;
+  min-height: 40px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  color: var(--text);
+  background: var(--surface);
+  font: inherit;
+  font-weight: 450;
+}
+.issue-form input:focus,
+.issue-form select:focus,
+.issue-config-panel input:focus,
+.issue-config-panel select:focus,
+.issue-project-token-form input:focus,
+.issue-policy input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.issue-form input[readonly] {
+  opacity: 0.75;
+}
+.issue-help {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+.issue-connection-advanced,
+.issue-address-error,
+.issue-form .integration-actions {
+  grid-column: 1 / -1;
+}
+.issue-connection-advanced {
+  min-width: 0;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+.issue-connection-advanced > summary {
+  color: var(--text);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+}
+.issue-connection-advanced[open] > summary {
+  margin-bottom: 12px;
+}
+.issue-derived-endpoints {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+  margin-top: 12px;
+}
+.issue-derived-endpoints h3,
+.issue-derived-endpoints p {
+  grid-column: 1 / -1;
+}
+.issue-derived-endpoints h3 {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.issue-address-error {
+  margin: 0;
+  color: #9a4939;
+  font-size: 12px;
+  line-height: 1.55;
+}
+:root[data-theme="dark"] .issue-address-error {
+  color: #f0b29f;
+}
+
+.issue-checkbox {
+  display: flex !important;
+  grid-template-columns: auto 1fr;
+  align-items: flex-start;
+  gap: 9px !important;
+}
+.issue-checkbox input {
+  width: 16px;
+  min-height: 16px;
+  margin-top: 2px;
+  accent-color: var(--accent);
+}
+.issue-policy {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+  margin-top: 12px;
+}
+.issue-policy .issue-checkbox {
+  align-self: center;
+}
+.issue-repository-list,
+.issue-config-panel {
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+  margin-top: 16px;
+}
+.issue-repository-list h4,
+.issue-config-panel h4 {
+  margin: 0 0 10px;
+  font-size: 13px;
+}
+.issue-repository-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  border-bottom: 1px solid var(--border);
+  padding: 12px 0;
+}
+.issue-repository-row strong {
+  overflow-wrap: anywhere;
+}
+.issue-repository-row p {
+  margin: 5px 0;
+}
+.issue-repository-row .integration-credential {
+  margin: 2px 5px 2px 0;
+  white-space: normal;
+}
+.issue-candidate {
+  display: block;
+  width: 100%;
+  border: 0;
+  border-radius: 6px;
+  padding: 9px 8px;
+  color: var(--accent);
+  background: transparent;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.issue-candidate:hover,
+.issue-candidate:focus-visible {
+  background: var(--accent-soft);
+}
+.issue-config-heading,
+.issue-coverage-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+.issue-config-heading h4 {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.issue-shared-repositories > h3 {
+  margin: 0 0 12px;
+  font-size: 15px;
+}
+.issue-shared-repository {
+  min-width: 0;
+  border-bottom: 1px solid var(--border);
+  padding: 14px 0;
+}
+.issue-shared-repository h4,
+.issue-shared-repository p {
+  overflow-wrap: anywhere;
+}
+.issue-shared-repository p {
+  margin: 6px 0;
+}
+.issue-shared-repository .integration-credential {
+  display: inline-block;
+  max-width: 100%;
+  margin: 2px 5px 2px 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.issue-coverage-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+.issue-coverage {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+  background: var(--surface);
+}
+.issue-coverage p {
+  margin: 7px 0;
+  overflow-wrap: anywhere;
+}
+.issue-coverage .integration-status {
+  flex: none;
+  max-width: 55%;
+  white-space: normal;
+  text-align: center;
+}
+@media (max-width: 650px) {
+  .issue-form,
+  .issue-config-panel,
+  .issue-project-token-form,
+  .issue-policy {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .issue-help {
+    grid-column: auto;
+  }
+  .issue-derived-endpoints {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .issue-derived-endpoints h3,
+  .issue-derived-endpoints p {
+    grid-column: auto;
+  }
+  .issue-repository-row {
+    flex-direction: column;
+  }
+  .issue-repository-row .integration-button,
+  .issue-policy .integration-button,
+  .issue-config-heading .integration-button {
+    width: 100%;
+  }
+  .issue-config-heading {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .issue-coverage-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .task-title-button,
 .calendar-event-title {
   border: 0;

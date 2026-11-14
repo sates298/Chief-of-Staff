@@ -8,6 +8,8 @@ Before task domain, TaskNotes, task persistence, Daily Brief task rules or task-
 
 Follow-up scope approved for planning on 2026-11-13: [defaults and multiple TaskNotes sources](TASKNOTES_MULTI_SOURCE_PLAN.md). Its implementation replaced the earlier single-source/manual-schema configuration; the initial integrated @vision pass failed and the single correction pass is documented separately, not independently reverified. Read-only acquisition, identity, privacy and Daily Brief rules remain authoritative.
 
+The initial TaskNotes scope below remains authoritative for that provider. GitHub/GitLab issue integration is now implemented as ASSEMBLED / UNVERIFIED code under the separate [issue plan](ISSUE_INTEGRATIONS_PLAN.md); the cross-source Tasks view remains later. Issue eligibility, identity, retention, workflow and Daily Brief inclusion differ from TaskNotes. Keep TaskNotes' 60-second freshness distinct from the issue path's 300-second threshold; neither target is evidence of the other's timing.
+
 ## 1. Outcome, scope and exclusions
 
 Deliver TaskNotes as the first connected provider slice, ahead of Calendar acquisition: real tasks in the existing Daily Brief, with read-only task details and source navigation. TaskNotes remains authoritative; the same canonical task data must be reusable by a later task workspace and other providers.
@@ -133,7 +135,7 @@ The file reader returns a typed acquisition result with selected scope, normaliz
 
 ## 6. Daily Brief and detail behavior
 
-Apply these rules in order, using one captured clock and configured `Europe/Warsaw` local date:
+Apply these TaskNotes-specific rules in order, using one captured clock and configured `Europe/Warsaw` local date. GitHub/GitLab use the separate [issue-only brief policy](ISSUE_INTEGRATIONS_PLAN.md#7-daily-brief-details-and-future-tasks-boundary).
 
 | Precedence | Placement |
 | --- | --- |
@@ -204,6 +206,8 @@ If a task changes while details are open, refresh its cached details without rep
 - Dependencies: TASK-04; provider-specific read/identity/workflow evidence. Manual writes still require a separate approved design.
 - Acceptance: new consumers do not depend on Daily Brief payloads or raw TaskNotes files; source ownership and unknown-state semantics remain intact.
 - Verification: provider-specific real reads and consumer behavior when those separate milestones are commissioned.
+
+2026-11-10 sequencing update: GitHub/GitLab provider work is now specified in ISSUE-00–06 and precedes the future Tasks screen and Calendar/Gmail acquisition. This changes the subsequent-provider order, not the completed TaskNotes MVP's exclusions or its source authority. No task workspace, source write or AI work is approved by the issue plan.
 
 ## 8. Verification matrix and execution
 

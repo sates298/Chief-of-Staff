@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import sqlite3
 from datetime import UTC, datetime
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 import uuid
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import ValidationError
 
 from app.daily_brief.models import TaskDetailItem, TaskDetailResponse
+from app.domain.issues import IssueProvenance, issue_link_is_safe
 from app.persistence.sqlite import SQLiteStore
 
 router = APIRouter(prefix="/api/tasks", tags=["tasks"])
@@ -46,6 +47,20 @@ def _safe_obsidian_link(value: str | None) -> str | None:
     return value
 
 
+
+def _safe_issue_link(value: str | None, issue: IssueProvenance) -> str | None:
+    return (
+        value
+        if issue_link_is_safe(
+            value,
+            provider=issue.provider,
+            web_root=issue.instance_web_root,
+            repository_web_path=issue.repository_web_path,
+            number=issue.number,
+        )
+        else None
+    )
+
 @router.get("/{task_id}", response_model=TaskDetailResponse)
 def task_detail(task_id: str, request: Request, response: Response) -> TaskDetailResponse:
     expected = urlsplit(request.app.state.config.public_origin).netloc
@@ -73,9 +88,12 @@ def task_detail(task_id: str, request: Request, response: Response) -> TaskDetai
     if result is None:
         raise HTTPException(status_code=404, detail="Task not found", headers=_headers())
 
-    source = result.task.source.model_copy(
-        update={"source_url": _safe_obsidian_link(result.task.source.source_url)}
+    safe_source_url = (
+        _safe_issue_link(result.task.source.source_url, result.issue)
+        if result.issue is not None
+        else _safe_obsidian_link(result.task.source.source_url)
     )
+    source = result.task.source.model_copy(update={"source_url": safe_source_url})
     task = TaskDetailItem(
         id=result.task.id,
         source=source,
@@ -99,6 +117,7 @@ def task_detail(task_id: str, request: Request, response: Response) -> TaskDetai
         task=task,
         description=result.description,
         project=result.project,
-        source_state=result.source_state,
-        stale=result.source_state.stale,
+        source_states=list(result.source_states),
+        stale=result.stale,
+        issue=result.issue,
     )

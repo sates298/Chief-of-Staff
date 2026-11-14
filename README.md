@@ -1,6 +1,6 @@
 # Chief of Staff
 
-A read-only Daily Brief over typed SQLite snapshots, combining independently configured TaskNotes folders and gated Google Calendar acquisition, explicit per-calendar selection, local rules and a compact agenda. The selected Brain TaskNotes inbox has verified mappings, persisted details and read-only acquisition; multi-source implementation is assembled for independent verification, not additional live-source approval. Calendar content access still requires operator-verified storage/backup and human consent. Google credentials stay encrypted outside SQLite; Gmail acquisition, generated briefings and all source mutations remain unimplemented. The Polish UI keeps sample mode opt-in and saves the selected theme locally.
+A read-only Daily Brief over typed SQLite snapshots, combining independently configured TaskNotes folders, gated Google Calendar acquisition, and the GitHub.com/hosted/custom GitLab issue integration candidate. The selected Brain TaskNotes inbox has verified mappings, persisted details and read-only acquisition; multi-source implementation does not authorize additional live-source access. Calendar content access requires operator-verified storage/backup and human consent. Combined and live acceptance remain incomplete; see the verification record. Google and issue credentials stay encrypted outside SQLite; Gmail acquisition, generated briefings and source mutations remain unimplemented. The Polish UI keeps sample mode opt-in and saves its selected theme locally.
 
 ## Daily Brief layout
 
@@ -14,23 +14,41 @@ Timeline entries preserve occurrence identity and provider status, show compact 
 
 ## Run with Docker Compose
 
+**Combined integration is not release-accepted:** historical post-rebase frontend/type/production builds, isolated startup and limited migration/API/UI checks passed, but the backend suite had one error and one failure with explicit coverage gaps. See [historical post-rebase evidence](docs/VERIFICATION.md#rebase-onto-develop-verification); it does not establish acceptance of the latest TaskNotes multi-source combination. Commands below are not approval to upgrade a configured installation or enable real issue sources. Do not point this code at a prerebase issue-bearing database (the experimental issue-only schema 10 or earlier combined schema 11) without a separately verified migration plan; those issue migration histories differ from the current upstream-first sequence.
+
+The latest rebase includes TaskNotes multi-source changes from `develop` at `5e13762`, with schema 13 preserving upstream migrations 1–6 before issue migrations 7–13. See [current rebase compatibility checks](docs/VERIFICATION.md#rebase-onto-tasknotes-multi-source-develop--2026-11-14); earlier acceptance gaps remain open.
+ 
+### Fresh source-free installation
+ 
+This starts the base stack in a new persistent Compose project. Choose a project name not already used by an installation and keep it for later starts; this example creates its own `cos_data` and `cos_credentials` volumes. It does not mount TaskNotes, issue sources, credentials, or a host database.
+ 
 ```sh
-docker compose up --build -d
-docker compose ps
+export APP_PROJECT=chief-of-staff-fresh
+export BACKEND_PORT=8000
+export FRONTEND_PORT=8080
+export COS_PUBLIC_ORIGIN=http://127.0.0.1:8080
+docker compose --env-file /dev/null -f compose.yaml -p "$APP_PROJECT" up --build -d
+docker compose --env-file /dev/null -f compose.yaml -p "$APP_PROJECT" ps
 ```
 
-Open the canonical URL http://127.0.0.1:8080. The frontend and API bind to host loopback only; use this exact host for Integracje (the `localhost` alias is rejected by account-management routes). SQLite lives in the persistent `cos_data` volume at `/data/daily-brief.sqlite3` by default. Set `COS_SQLITE_PATH` only to another path under `/data` if it must persist. The user-selected application timezone is `Europe/Warsaw`, the default in Compose and local development; `COS_TIMEZONE` can override it with another valid IANA zone. An absent or empty environment value retains the default. Source-free responses still have unavailable metrics, but their date is the actual Warsaw local date. Calendar content is operational cache only; Compose volume location/protection and backups are not assumed private without operator verification.
+Open <http://127.0.0.1:8080>. Services bind to loopback only; use this exact host for Integracje because account-management routes reject `localhost`. If a port is occupied, choose unused loopback ports and keep `COS_PUBLIC_ORIGIN` equal to `http://127.0.0.1:${FRONTEND_PORT}`. SQLite defaults to `/data/daily-brief.sqlite3` in this project's `cos_data` volume; another `COS_SQLITE_PATH` must remain under `/data` to persist. Europe/Warsaw is the default; a valid `COS_TIMEZONE` overrides it, while an absent/empty setting retains the default. Calendar content is operational cache, not evidence that host storage or backups are private.
 
 ```sh
-curl http://localhost:8000/api/health
-curl http://localhost:8080/api/health
-curl -H 'Host: 127.0.0.1:8080' -H 'X-CoS-Request: daily-brief' http://127.0.0.1:8000/api/daily-brief
-curl -H 'X-CoS-Request: daily-brief' http://127.0.0.1:8080/api/daily-brief
-docker compose logs
-docker compose down
+curl "http://127.0.0.1:${BACKEND_PORT}/api/health"
+curl "http://127.0.0.1:${FRONTEND_PORT}/api/health"
+curl -H "Host: 127.0.0.1:${FRONTEND_PORT}" -H 'X-CoS-Request: daily-brief' "http://127.0.0.1:${BACKEND_PORT}/api/daily-brief"
+curl -H 'X-CoS-Request: daily-brief' "http://127.0.0.1:${FRONTEND_PORT}/api/daily-brief"
+docker compose --env-file /dev/null -f compose.yaml -p "$APP_PROJECT" logs
+docker compose --env-file /dev/null -f compose.yaml -p "$APP_PROJECT" down
 ```
 
-Health returns `{"status":"ok"}` for process reachability, independently of source availability. SQLite migrations run on startup; storage read failures return HTTP 503, not an empty success. The base stack needs no OAuth client or encryption key. Supported settings are `COS_SQLITE_PATH`, `COS_TIMEZONE`, `COS_CREDENTIAL_DIRECTORY`, `COS_KEY_HANDOFF_PATH`, `COS_PUBLIC_ORIGIN`, `COS_TASKNOTES_RUNTIME`, `COS_TASKNOTES_MOUNT_MANIFEST`, `COS_CALENDAR_DATA_ENABLED`, and `COS_CALENDAR_BACKUP_READY`; unknown `COS_` settings fail fast. Calendar flags default false; backup readiness is an operator attestation, not an audit. The host registration helper uses Python 3 standard-library modules plus Docker Compose v2.
+Health returns `{"status":"ok"}` for process reachability, independently of source readiness. SQLite migrations run on startup; storage failures return HTTP 503, not empty success. The base stack needs no OAuth client or encryption key.
+
+### Existing configured installation
+
+Keep its existing Compose project, persistent volumes, environment, Calendar flags, and exact override list. Do not replace it with the fresh project above or omit its Google, registered TaskNotes or issue-CA configuration. `down` preserves named volumes by default; never add `-v` unless deliberately deleting that installation's data.
+
+Supported backend settings are `COS_SQLITE_PATH`, `COS_TIMEZONE`, `COS_CREDENTIAL_DIRECTORY`, `COS_KEY_HANDOFF_PATH`, `COS_PUBLIC_ORIGIN`, `COS_TASKNOTES_RUNTIME`, `COS_TASKNOTES_MOUNT_MANIFEST`, `COS_CALENDAR_DATA_ENABLED`, `COS_CALENDAR_BACKUP_READY`, and `COS_ISSUE_CA_BUNDLE_DIRECTORY`. Unknown `COS_` settings fail fast. Calendar flags default false; backup readiness is an operator attestation, not an audit. The host registration helper uses Python 3 standard-library modules plus Docker Compose v2. `ISSUE_CA_BUNDLE_HOST_PATH` is Compose interpolation for `compose.issue-ca.yaml`, not a backend setting.
 
 ## Local Google account authorization
 
@@ -130,6 +148,67 @@ python -m app.persistence.backup restore --backup /path/to/private-backup.sqlite
 
 Run it in the backend environment with access to those paths. Backup directories must already have a private parent; database/backup files are owner-only. Stop the backend before restore and use a new nonexistent target path. Restore checks schema/integrity/permissions, removes expired Calendar content, and marks enabled source coverage pending/stale. The utility does not rotate backups, provide off-host protection, or prove that Docker volumes/backups are on encrypted/private storage. Backups include sensitive provider content; treat export, retention and deletion accordingly.
 
+ 
+## GitHub.com and GitLab issue setup
+ 
+**Status: THREE P1 FIXES VERIFIED; INTEGRATION ACCEPTANCE STILL INCOMPLETE.** Both provider clients pass nonempty synthetic read-to-SQLite/brief cases; frontend typecheck, local and Docker production builds, isolated startup and actual diagnostic rendering pass. All 22 formerly blocked persistence tests now pass. The full backend suite remains red: 179 tests, one known GitLab board-selector error and one platform skip. No live grant, host/workflow compatibility, company/client permission, quota or measured five-minute target is accepted. See the [issue plan](docs/plans/ISSUE_INTEGRATIONS_PLAN.md) and [latest scoped evidence](docs/VERIFICATION.md#approved-p1-fixes-verification). Remaining failures were not automatically repaired.
+ 
+### Before connecting
+ 
+Use the canonical local origin, <http://127.0.0.1:8080/integrations> (or the configured loopback frontend origin), and obtain permission to read and locally cache selected repository metadata and complete issue descriptions. Integracje management uses canonical Host/Origin validation and the `X-CoS-Request` CSRF marker; keep these local-management routes loopback-only. After every backend restart, unlock the existing credential vault with the shipped helper:
+ 
+```sh
+swift scripts/cos-security.swift unlock
+```
+ 
+Google, GitHub issue, GitHub Project, and GitLab tokens use distinct credential contexts/files protected by the same Keychain-backed encryption key and stored outside SQLite. There is no GitHub/GitLab OAuth registration or browser-consent flow in the current UI; it accepts manually entered personal access tokens. Connecting verifies a human provider identity, but does not prove that every repository or workflow is readable.
+ 
+### Credentials and scopes
+ 
+- **GitLab.com or custom GitLab:** enter a personal access token with only `read_api`. This scope can read more than the repositories CoS imports; CoS must acquire issue content only from repositories explicitly selected in Integracje. Do not use `api`, admin, impersonation, or write scopes. The current GitLab client verifies the `/user` identity but does not independently attest the token's exact scope; confirm it in the provider when creating it. OAuth-app registration is not required or implemented.
+- **GitHub.com issue reads:** use a fine-grained personal access token limited to the intended repositories with `Issues: Read-only` and `Metadata: Read-only`. Do not use a classic token with `repo` or write permissions. The current connection path checks the returned human identity and rejects a token reporting OAuth scopes, but does not pre-verify every fine-grained repository grant; discovery/acquisition still needs source authorization. GitHub Enterprise Server is not supported.
+- **Optional GitHub Projects status reads:** ProjectV2 workflow discovery requires a separate Project credential with exactly `read:project`; the implementation verifies that it resolves to the same human GitHub identity as the issue credential. `read:project` can expose other Projects the user can access. Fine-grained PATs do not cover user-owned Projects; private issue and Project grants may not work together even when identities match. Do not claim that a private issue's status is readable until that cross-grant behavior is proven for the selected Project. No Project-write scope is used.
+ 
+These are least-privilege operator instructions and approved scope design, not evidence that a live grant is valid. Employer/organization approval, SSO/app approval, human identity applicability, and client-data permission remain gates. Public provider evidence and limitations are linked from the [issue plan](docs/plans/ISSUE_INTEGRATIONS_PLAN.md#3-provider-evidence-and-limits).
+ 
+### Configure the selected sources
+ 
+1. In Integracje, use the separate **GitHub** or **GitLab** card and enter its read-only token; there is no provider selector. GitLab needs only the instance address (default `https://gitlab.com`); API and web roots are derived automatically, including installation subpaths. Surrounding spaces and a single trailing slash are accepted; use HTTPS without credentials, query/fragment, unsafe path segments or explicit port `443`. GitHub endpoints are fixed to `github.com` / `api.github.com`; GitHub Enterprise Server is excluded. Open **Ustawienia zaawansowane** in the relevant card for GitLab private-network/CA settings or the optional GitHub Projects token; derived endpoints are read-only. Reconnecting uses the same provider and GitLab instance address plus a new token; resupply the separate Projects token to preserve that access. Connections and repository configuration appear under their provider; CoS projects remain shared choices across providers. Both cards share one status refresh and management-action lock, but retain independent form drafts. Connecting alone does not select repositories or establish source readiness.
+2. Discover repositories. This reads selectable repository metadata; it does not select repositories or import their issue content. Select each repository explicitly.
+3. For every repository, choose an existing CoS project or create a new one. Project mapping is explicit; equal names do not merge projects. Connections observing one repository share its repository configuration.
+4. Discover and select one authoritative workflow for the repository, then map each provider value by ID to a CoS task status. GitHub uses a GitHub Project V2 single-select field. GitLab offers board lists or the native work-item status path. If no workflow is configured, eligible issues may be cached but none is Daily-Brief-ready; unmapped or ambiguous values never become In progress.
+5. Issue content is acquired only after repository selection. The intended cache includes every accessible unfinished issue in selected repositories that is unassigned or assigned to at least one explicitly connected human identity on that same provider instance. Assignment to that identity plus colleagues qualifies. GitHub pull requests and GitLab merge requests/incidents/other work-item types are excluded.
+ 
+Only issues with an authoritative mapping to **In progress** enter the existing Daily Brief **Today** group. Issue Todo/Backlog, even when dated or overdue, stays out of all brief groups and the TaskNotes grouping rules are unchanged. The task metric counts distinct Today task IDs before project filtering and must stay partial/unknown when assignment or workflow coverage is indeterminate. No separate Tasks workspace, personal planning, task mutation, calendar/mail acquisition, or AI behavior is included.
+ 
+Issue descriptions are intended to be stored as the current read-only cache without version history; comments, attachments, linked bodies/assets, source writes, and AI access are excluded. The brief remains metadata-only. Open a task detail from the UI to view the persisted description and validated HTTPS source navigation; `GET /api/tasks/{task_id}` reads SQLite and does not call the provider. `GET /api/daily-brief` likewise does not initiate synchronization.
+ 
+### Readiness, freshness, and errors
+ 
+`GET /api/integrations/issues` returns local connection, credential, repository-selection, workflow, and acquisition state; it does not perform provider discovery. Integracje separates connection/credential status from each selected repository's issue and workflow phases, last attempt/success times, stale state, retry-after, and safe error codes. A connected identity alone is not a ready task source.
+ 
+The scheduler code polls issue repositories on a 240-second interval and the persisted issue/workflow freshness threshold is 300 seconds. This is not proof of the required source-change-to-open-browser visibility target: provider duration, actual quota headroom, and end-to-end timing remain unmeasured. Keep TaskNotes' separate 60-second freshness/visibility target; do not substitute one threshold for the other.
+ 
+GitLab board membership now derives from the selected-project issue response and board/list predicates; an earlier implementation used an undocumented list-issues endpoint. The current correction is not independently verified and does not establish that board filters are authoritative or compatible across GitLab instances. Native status uses a work-item GraphQL query, but the intended host's GitLab version, tier, and read capability are unknown; public docs place native status on Premium/Ultimate from 18.2, generally available in 18.4. GitHub `read:project` cross-grant limitations and bounded provider-budget/error regressions also remain unverified. Do not describe either GitLab workflow mode or GitHub private Project access as live-supported without that evidence.
+
+GitLab native-status queries use `<instance-base>/api/graphql`, preserving any installation subpath and custom port; REST reads and pagination remain under `<instance-base>/api/v4`. Rebuild/restart the backend after applying the routing fix, then retry workflow discovery. The Polish permission warning represents provider HTTP 403 or 404, not proof of an SSO problem: GitLab can conceal inaccessible private resources behind 404. Keep the token read-only (`read_api`); granting write access is not a remedy for a wrong endpoint.
+
+GitLab issue acquisition uses the documented `created_at` ordering; `iid` is not an accepted project-issues sort field. Provider HTTP 400 now reports an invalid read request/API-compatibility error rather than a temporary outage. Existing cached errors and success timestamps are not rewritten: after rebuilding both backend and frontend, restarting and unlocking the intended installation, a successful read must establish fresh state. See the [scoped repair and subsequent restart evidence](docs/VERIFICATION.md#gitlab-issue-acquisition-http-400-diagnosis--2026-11-14) and remaining acceptance limits.
+ 
+### Custom GitLab network and CA policy
+ 
+Custom endpoints must use HTTPS, canonical same-authority base/API/web roots, and API v4 for REST. The configured network policy defaults to public addresses and exposes an explicit per-instance private-network setting; it is intended never to allow loopback, link-local, multicast, unspecified or reserved addresses. The transport disables inherited proxies, rejects redirects and different authorities, and retains certificate verification. However, its legacy DNS-pinning adapter hook is bypassed by the installed Requests 2.33.0 request path, so private-address/DNS-pinning enforcement is not established. This separate compatibility finding remains unresolved; do not claim custom-network policy acceptance until the transport correction and real-path checks are complete.
+ 
+For a private/custom CA, install the approved CA bundle in an operator-controlled directory and add `compose.issue-ca.yaml` to the **existing installation's** Compose file list while retaining its project name, volume set, and all other source overrides. Set Compose's `ISSUE_CA_BUNDLE_HOST_PATH` to that directory. The override mounts it read-only at `/run/issue-ca` and sets `COS_ISSUE_CA_BUNDLE_DIRECTORY=/run/issue-ca`. In Integracje, enter the CA bundle's safe filename only; the file must be a direct regular file in that mounted directory. Never disable TLS verification or mount an unrelated host directory. Do not use the CA override command as a synthetic review recipe.
+ 
+### Deselect, disconnect, backups, and key loss
+ 
+Deselect/disconnect cleanup code is intended to be idempotent: deselecting a repository removes its local observation coverage, and only current-cache content no longer covered by another selected connection is intended to be purged. Disconnect disables the local connection and removes its encrypted local token through resumable/idempotent cleanup. Shared content remains covered; a cleanup failure remains visible rather than being reported as a successful disconnect. GitHub/GitLab tokens are not remotely revoked by CoS; revoke them at the provider if required. These paths are ASSEMBLED / UNVERIFIED.
+ 
+Issue descriptions and issue configuration are stored in SQLite and therefore included in a private SQLite backup. Provider tokens live separately in the encrypted `cos_credentials` volume; the SQLite backup does not include them or the macOS Keychain key. After restoring a database to a new path with the backend stopped, restored issue sources must be reconnected/reselected and synchronized before being treated as current. Use the existing [manual backup/restore commands above](#tasknotes-read-only-sources); never overwrite a database. Cache purge does not delete old backups or guarantee forensic erasure of SQLite/WAL storage. Delete retained backups separately under the operator's retention policy. Run the backup/restore module in the backend service using that installation's existing Compose project and exact file list, including any generated TaskNotes override.
+ 
+Key backup/recovery is not implemented. Losing the Keychain key does not make SQLite backups able to restore encrypted provider tokens. The existing confirmed `reset-key` flow is destructive to credentials protected by that key, requires all affected connections to be set up again, and does not revoke GitHub/GitLab PATs upstream; do not use it as a routine recovery command. See the [credential decision](docs/DECISIONS.md#2026-11-07-credential-storage-and-google-account-scope-accepted-implemented-coordinator-verification-pending) and issue [credential lifecycle contract](docs/plans/ISSUE_INTEGRATIONS_PLAN.md#6-credentials-network-boundaries-and-local-management).
+ 
 
 ## Local development and checks
 
@@ -163,9 +242,7 @@ cd backend
 python3 -m unittest discover -s tests
 ```
 
-```sh
-docker compose config -q
-```
+For isolated Compose validation or startup, use the unique disposable, source-free recipe in the [issue integration plan](docs/plans/ISSUE_INTEGRATIONS_PLAN.md#11-required-behavioral-and-runtime-matrix); do not use it for an existing configured installation.
 
 See [architecture](docs/ARCHITECTURE.md), [decisions](docs/DECISIONS.md), [open questions](docs/OPEN_QUESTIONS.md), [the scaffold plan](docs/SCAFFOLD_PLAN.md), and [verification results and previews](docs/VERIFICATION.md). The current local `tasks` stack runs at http://127.0.0.1:18081; configure TaskNotes in [Integracje](http://127.0.0.1:18081/integrations). Refresh previously opened pages after the upgrade. Older review URLs in the verification history are historical; the temporary TaskNotes smoke stack has been removed. [HANDOFF.md](HANDOFF.md) retains the broader product context.
 
@@ -173,7 +250,7 @@ See [architecture](docs/ARCHITECTURE.md), [decisions](docs/DECISIONS.md), [open 
 
 See the [concise project roadmap](docs/ROADMAP.md) for the next features in implementation order; detailed contracts and acceptance criteria remain in the plans below.
 
-The implementation includes BRIEF-01/02, shared configuration/SQLite snapshots, local Google authorization, configurable read-only TaskNotes acquisition/details, and the gated Google Calendar adapter, selection/scheduler, local decisions and agenda/detail/settings API/UI. Private SQLite backup/restore supports both domains. Calendar acquisition defaults off pending operator storage/backup evidence and human consent. Gmail, generated briefings and full cross-domain BRIEF-04/05 remain incomplete. [Verification](docs/VERIFICATION.md) separates observed checks, historical passes and remaining live prerequisites.
+The implementation includes BRIEF-01/02, typed SQLite snapshots, local Google authorization, configurable read-only TaskNotes, and gated Google Calendar acquisition, selection/scheduler, local decisions and cached agenda/detail/settings API/UI. The uncommitted issue integration adds instance identity/coverage, separate encrypted credential contexts, explicit repository/project/workflow configuration, bounded provider reads, persisted details and issue-only brief projection. Private backup/restore must preserve both domains. Calendar gates default off pending operator storage/backup evidence and consent; issue live-source acceptance remains open. Gmail, generated briefings and full cross-domain BRIEF-04/05 remain incomplete. [Verification](docs/VERIFICATION.md) preserves historical evidence separately from post-rebase checks.
 
 Start with [shared architecture and contracts](docs/plans/SHARED_CONTRACTS.md), which defines identity, configuration, SQLite/sync behavior, ownership, dependencies and unresolved gates.
 
@@ -184,5 +261,6 @@ Start with [shared architecture and contracts](docs/plans/SHARED_CONTRACTS.md), 
 | [TaskNotes defaults and multiple sources](docs/plans/TASKNOTES_MULTI_SOURCE_PLAN.md) | Assembled path-first setup, editable defaults, isolated integrations and host-side Docker folder registration; integrated verification pending |
 | [Calendars](docs/plans/CALENDAR_PLAN.md) | Calendar/event models, Google acquisition, timeline/conflicts and later iCloud |
 | [Daily Brief](docs/plans/DAILY_BRIEF_PLAN.md) | Implemented API/UI and shared storage foundation, then connected rollout and later analysis |
+| [GitHub/GitLab issues](docs/plans/ISSUE_INTEGRATIONS_PLAN.md) | R01–R14 accepted requirements; three P1 fixes and scoped synthetic/build/runtime checks pass; one backend board-selector error and broader acceptance gates remain; [latest evidence](docs/VERIFICATION.md#approved-p1-fixes-verification) |
 
-Selected roadmap: local single-user Docker with SQLite. TaskNotes is the first connected provider; its current Brain inbox, reference-only archive dependency metadata, cache, details and Daily Brief projection have been exercised. A gated read-only Google Calendar slice is also implemented, without live Calendar access. Real iCloud failure/change timing and additional TaskNotes formats remain open. Gmail, AI and the morning baseline remain deferred.
+Selected roadmap: local single-user Docker with SQLite. TaskNotes is the first connected provider; its selected inbox, reference-only archive metadata, cache/details and brief projection have recorded evidence, with real iCloud/change timing and additional formats still open. The gated read-only Google Calendar slice is implemented without claimed live Calendar access. GitHub/GitLab's approved P1 fixes passed scoped checks before rebase; the board-selector discrepancy, actual grants/hosts/workflows, employer/client content permission and five-minute timing remain unaccepted. Only mapped In progress issues belong in Today. Gmail, the separate Tasks workspace, AI and the morning baseline remain deferred.

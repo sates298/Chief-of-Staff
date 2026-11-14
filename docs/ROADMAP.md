@@ -1,6 +1,6 @@
 # Roadmap
 
-Updated: 2026-11-13. The source-free Daily Brief, local Google authorization and selected read-only TaskNotes slice are implemented. The initial independent @vision multi-source pass failed and remains historical; one implementer correction pass fixed its findings and passed the reachable gates/runtime checks on disposable synthetic data. No second independent pass was run. The Brain inbox remains the only live-verified TaskNotes source; real changed-file timing, iCloud failures and any new-source access remain open. The Google Calendar MVP is implemented with default-off content gates; live access requires operator-verified storage/backup and user credentials/consent. Gmail, full cross-domain BRIEF-04, later writes and AI remain future work.
+Updated: 2026-11-14. The source-free Daily Brief, local Google authorization and selected read-only TaskNotes slice are implemented. The initial independent @vision multi-source pass failed and remains historical; one implementer correction pass fixed its findings and passed reachable checks on disposable synthetic data, without a second independent pass. The Brain inbox remains the only live-verified TaskNotes source; real changed-file timing, iCloud failures and new-source access remain open. Google Calendar is implemented with default-off content gates; live access requires operator-verified storage/backup and user consent. The uncommitted GitHub/GitLab candidate retains its historical scoped evidence and acceptance gaps in [verification](VERIFICATION.md); prior runs do not establish acceptance of this combined checkout. Gmail, full cross-domain BRIEF-04, Tasks workspace, later writes and AI remain future work.
 
 TaskNotes section 2 is delivered. Authorized discovery verified the 19-task inbox and two archived blockers without reading archive bodies, project bodies or unrelated configuration. Multi-source correction evidence is recorded in [verification](VERIFICATION.md); independent re-verification was not repeated, and no additional live source directory was inspected or authorized.
 
@@ -33,7 +33,21 @@ Initial delivery remains read-only and must satisfy the [shared contracts and de
 
 Implementation and acceptance: [TaskNotes defaults and multiple sources](plans/TASKNOTES_MULTI_SOURCE_PLAN.md). The failed @vision pass remains historical; the corrective evidence is owner-run and not independently reverified. It grants no access to additional real vaults.
 
-## 3. Google Calendar
+## 3. GitHub and GitLab issues — next integration delivery
+
+The 2026-11-10 requirements/public API evidence remain authoritative. Following the failed full pass, the user explicitly approved three P1 fixes and one bounded verification: all three fixes pass exercised checks, production builds and isolated startup; the backend suite still reports one GitLab board-selector error. See the [issue plan](plans/ISSUE_INTEGRATIONS_PLAN.md), [latest scoped results](VERIFICATION.md#approved-p1-fixes-verification), and preserved historical full-pass report. No further automatic repair/recheck follows. Delivery remains before Calendar/Gmail acquisition and excludes the separate Tasks workspace.
+
+- ISSUE-00 — BLOCKED: public API evidence/design only; real hosts, grants, content approval, compatibility and quota absent.
+- ISSUE-01 — PARTIALLY VERIFIED: all 22 previously blocked persistence tests now pass; limited client/storage/projection smoke passes, not the complete fresh migration/race matrix.
+- ISSUE-02 — UNVERIFIED: source-free status and limited management guards pass, not complete connection/credential/configuration/cleanup lifecycle.
+- ISSUE-03 — FAILED / PARTIALLY VERIFIED: nonempty native-status reads/partial handling pass scoped smoke; known board-selector error and native/live compatibility gates remain.
+- ISSUE-04 — PARTIALLY VERIFIED: nonempty ProjectV2 reads/partial handling pass scoped smoke; private cross-grants and owner/SSO/live evidence remain open.
+- ISSUE-05 — PARTIALLY VERIFIED / UNVERIFIED: targeted acquisition/persistence passes; complete mixed-account scheduler/quota/timing proof absent.
+- ISSUE-06 — PARTIALLY VERIFIED: production builds/startup/API/diagnostic UI and earlier narrow backup proof pass; full operational acceptance incomplete.
+
+Completion target, not current acceptance: all accessible unfinished issues assigned to any connected identity on the same instance or unassigned are cached from explicitly selected repositories; only authoritative In progress issues enter Daily Brief. Descriptions are local and read-only; verified terminal/ineligible/uncovered content is purged without history. Missing workflow mappings permit import but not brief inclusion. The later Tasks view reuses these canonical records; it is not part of this delivery.
+
+## 4. Google Calendar
 
 - [x] Implemented a real read-only Google Calendar API adapter and discovery path; independent verification and authorized live access are still pending.
 - [x] Implemented canonical occurrence identities, recurrence exceptions, cancellation handling and all-day/timed mappings; verify against live data only after the privacy/access gates pass.
@@ -42,34 +56,34 @@ Implementation and acceptance: [TaskNotes defaults and multiple sources](plans/T
 - [x] Implemented selection and isolation across connected Google accounts/calendars. Company Workspace data still requires employer permission and Workspace admin-policy approval.
 - [ ] Complete independent verification, then perform authorized live read and record persisted/API/UI evidence; no account or provider data was accessed during implementation.
 
-## 4. Gmail
+## 5. Gmail
 
 - [ ] Verify Gmail authorization, selected accounts/labels/query bounds and permitted metadata or preview access.
 - [ ] Implement bounded read-only Gmail acquisition with stable message identity and no changes to read state or labels.
 - [ ] Approve relevance and count rules, keeping unresolved messages explicitly unclassified rather than automatically important.
 
-## 5. Connected operational Daily Brief
+## 6. Connected operational Daily Brief
 
 - [x] Implemented calendar inclusion, participation/availability, cross-account verified copy grouping, reservation relationships, deterministic Busy containment, conflicts, counts and uncertainty. Independent behavior and consumer verification is pending.
 - [ ] Configure explicit source-to-CoS-project mappings and persistent display preferences without merging projects by name.
 - [ ] Verify TaskNotes, Gmail and Google Calendar together through acquisition, SQLite, API and UI, including restart and isolated failures.
 
-## 6. Optional non-AI morning changes
+## 7. Optional non-AI morning changes
 
 - [ ] Decide whether to introduce a non-AI morning baseline and approve its capture time, coverage and relevant change types; this is not a prerequisite for the task workspace.
 - [ ] If approved, implement baseline capture and changes-since-morning comparison without inferring deletion from incomplete synchronization.
 
-## 7. Unified Tasks workspace — first post-Daily Brief milestone
+## 8. Unified Tasks workspace — first post-Daily Brief milestone
 
 - [ ] Add a dedicated task view beyond today's dashboard, with filters for project, source, status and dates, including overdue, upcoming and unscheduled work.
 - [ ] Keep TaskNotes as an authoritative task provider for now; do not introduce native task storage merely to replace it.
 - [ ] Add Apple Reminders after verifying an access mechanism compatible with Docker; preserve source ownership of personal and recurring reminders.
-- [ ] Integrate GitHub Issues, GitLab Issues and Jira as needed, verifying each provider's access, identity, workflow and project mappings separately.
+- [ ] Reuse the canonical GitHub/GitLab issue cache alongside TaskNotes only after the issue integration passes acceptance; integrate Jira separately after its own access, identity, workflow and project-mapping decisions.
 - [ ] Preserve source links, factual dates/status and per-source freshness or failures across the workspace.
 
 Completion: outstanding commitments can be found across the selected task providers and filtered by project without opening each source application.
 
-## 8. Personal daily planning
+## 9. Personal daily planning
 
 - [ ] Let the user select and order tasks for today across providers.
 - [ ] Store the personal plan in CoS separately from source tasks; selecting a task must not change its source deadline, workflow status or explicit source plan.
@@ -77,7 +91,7 @@ Completion: outstanding commitments can be found across the selected task provid
 
 Completion: the user can maintain one personal daily plan while the original systems remain authoritative for the tasks.
 
-## 9. Selected manual task actions
+## 10. Selected manual task actions
 
 - [ ] Start with changing task status for one provider after verifying its write interface, allowed transitions and required permissions.
 - [ ] Require an explicit user action; validate the target and operation, handle concurrent source changes, and show failures without claiming success.
@@ -87,7 +101,7 @@ Completion: the user can maintain one personal daily plan while the original sys
 
 Completion: the user can perform an approved action in CoS and observe the result in the source and refreshed workspace. No general task deletion or AI mutation capability is implied.
 
-## 10. Busy-block automation
+## 11. Busy-block automation
 
 - [ ] Approve explicit source-calendar -> destination-calendar rules and permissions independently of AI.
 - [ ] Publish private "Busy" blocks without copying source titles, descriptions or other private details.
@@ -96,7 +110,7 @@ Completion: the user can perform an approved action in CoS and observe the resul
 
 Completion: selected commitments protect availability in destination calendars, including updates and cancellations, without duplicates, privacy leaks or loops.
 
-## 11. AI assistance
+## 12. AI assistance
 
 - [ ] Approve the AI runtime/model, permitted input data, privacy limits and generation/refresh policy.
 - [ ] Add Polish Daily Brief synthesis, suggested priorities and email classification as separate assessments, not source facts.

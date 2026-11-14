@@ -14,6 +14,7 @@ import type {
   BriefPresentation,
   DisplayTask,
   MetricView,
+  IssueProvenance,
   Project,
   ReasonCode,
   TaskGroup,
@@ -97,6 +98,13 @@ const availabilityLabels: Record<Availability, string> = {
 };
 const reasonLabels: Record<ReasonCode, string> = copy.reason;
 const taskStatusLabels: Record<string, string> = copy.taskStatus;
+const issueErrorLabels = copy.integrations.issues.errors as Record<string, string>;
+const taskNotesErrorLabels = copy.integrations.tasknotes.errors as Record<string, string>;
+function sourceStateErrorMessage(code: string, isIssue: boolean): string {
+  return isIssue
+    ? issueErrorLabels[code] ?? issueErrorLabels.integration_unavailable
+    : taskNotesErrorLabels[code] ?? taskNotesErrorLabels.unknownError;
+}
 
 function taskStatusLabel(status: string | null | undefined): string {
   return status ? taskStatusLabels[status] ?? copy.taskStatus.unknown : copy.taskStatus.unknown;
@@ -910,6 +918,39 @@ function safeObsidianUrl(value: string | null): string | null {
   }
 }
 
+
+function safeIssueUrl(value: string | null, issue: IssueProvenance): string | null {
+  if (value === null) return null;
+  try {
+    const url = new URL(value);
+    const root = new URL(issue.instance_web_root);
+    const decodedPath = decodeURIComponent(url.pathname);
+    const rootPath = decodeURIComponent(root.pathname).replace(/\/$/, "");
+    const repositoryPath = decodeURIComponent(issue.repository_web_path).replace(/^\/+|\/+$/g, "");
+    const parts = repositoryPath.split("/");
+    if (
+      url.protocol !== "https:"
+      || url.origin !== root.origin
+      || url.username !== ""
+      || url.password !== ""
+      || url.search !== ""
+      || url.hash !== ""
+      || !repositoryPath
+      || parts.some((part) => !part || part === "." || part === "..")
+    ) return null;
+    const repositoryPrefix = repositoryPath === rootPath.replace(/^\/+/, "")
+      || repositoryPath.startsWith(`${rootPath.replace(/^\/+/, "")}/`)
+      ? `/${repositoryPath}`
+      : `${rootPath}/${repositoryPath}`.replace(/\/+/g, "/");
+    const suffix = issue.provider === "github"
+      ? `/issues/${issue.number}`
+      : `/-/issues/${issue.number}`;
+    return decodedPath === `${repositoryPrefix.replace(/\/$/, "")}${suffix}` ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 function TaskDetailDialog({
   taskId,
   demo,
@@ -978,7 +1019,11 @@ function TaskDetailDialog({
     : state.kind === "loading" || state.kind === "error"
       ? state.previous
       : null;
-  const sourceUrl = detail ? safeObsidianUrl(detail.task.source.source_url) : null;
+  const sourceUrl = detail
+    ? detail.issue
+      ? safeIssueUrl(detail.task.source.source_url, detail.issue)
+      : safeObsidianUrl(detail.task.source.source_url)
+    : null;
   const close = () => dialogRef.current?.close();
 
   return (
@@ -1032,7 +1077,7 @@ function TaskDetailDialog({
           )}
           {detail && (
             <>
-              {(detail.stale || detail.source_state?.stale) && (
+              {detail.stale && (
                 <p className="integration-alert warning" role="status">{copy.taskDetails.stale}</p>
               )}
               <dl className="task-detail-grid">
@@ -1050,8 +1095,40 @@ function TaskDetailDialog({
                 <dd>{detail.task.blocked ? copy.taskDetails.yes : copy.taskDetails.no}</dd>
                 <dt>{copy.taskDetails.project}</dt>
                 <dd>{detail.project?.name ?? copy.taskDetails.noProject}</dd>
-                <dt>{copy.taskDetails.sourceIntegration}</dt>
-                <dd>{detail.task.source.account_id}</dd>
+                {detail.task.source.account_id !== null && (
+                  <>
+                    <dt>{copy.taskDetails.sourceIntegration}</dt>
+                    <dd>{detail.task.source.account_id}</dd>
+                  </>
+                )}
+                {detail.issue && (
+                  <>
+                    <dt>{copy.taskDetails.provider}</dt>
+                    <dd>{copy.provider[detail.issue.provider]}</dd>
+                    <dt>{copy.taskDetails.host}</dt>
+                    <dd>{detail.issue.instance_web_root}</dd>
+                    <dt>{copy.taskDetails.repository}</dt>
+                    <dd>{detail.issue.repository_path}</dd>
+                    <dt>{copy.taskDetails.issueNumber}</dt>
+                    <dd>#{detail.issue.number}</dd>
+                    <dt>{copy.taskDetails.assignees}</dt>
+                    <dd>{detail.issue.assignees_known
+                      ? detail.issue.assignees.length > 0
+                        ? detail.issue.assignees.map(
+                          (assignee) => assignee.login ?? assignee.display_name ?? assignee.external_id,
+                        ).join(", ")
+                        : copy.taskDetails.unassigned
+                      : copy.taskDetails.assignmentUnknown}</dd>
+                  </>
+                )}
+                <dt>{copy.taskDetails.sourceStates}</dt>
+                <dd>{detail.source_states.map((sourceState) =>
+                  `${sourceState.connection_id}: ${copy.taskDetails.sourcePhase[sourceState.phase]}`
+                  + (sourceState.stale ? ` (${copy.taskDetails.sourceStale})` : "")
+                  + (sourceState.error_code
+                    ? ` (${sourceStateErrorMessage(sourceState.error_code, detail.issue !== null)})`
+                    : ""),
+                ).join(" · ")}</dd>
                 {detail.task.deadline && (
                   <>
                     <dt>{copy.taskDetails.deadline}</dt>

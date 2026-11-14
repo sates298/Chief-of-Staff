@@ -15,6 +15,7 @@ from app.domain.calendar_decisions import (
 )
 from app.domain.common import Availability, SourceRef, SourceState, StrictModel, TemporalValue
 from app.domain.emails import EmailAddress
+from app.domain.issues import IssueProvenance
 from app.domain.projects import Project
 from app.domain.tasks import TaskPriority, TaskStatus
 
@@ -76,9 +77,9 @@ class TaskDetailResponse(StrictModel):
     task: TaskDetailItem
     description: str | None
     project: Project | None
-    source_state: SourceState | None
+    source_states: list[SourceState]
     stale: bool
-
+    issue: IssueProvenance | None = None
 
 class TaskSectionData(StrictModel):
     today: list[TaskItem]

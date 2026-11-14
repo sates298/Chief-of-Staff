@@ -1170,7 +1170,7 @@ class TaskNotesTests(unittest.TestCase):
             recovered = store.read_task_detail(task_id, NOW)
             assert recovered is not None
             self.assertEqual(recovered.description, "Synthetic task body.")
-            self.assertEqual(recovered.source_state.phase, SourcePhase.READY)
+            self.assertEqual(recovered.source_states[0].phase, SourcePhase.READY)
 
     def test_revision_change_rejects_a_previously_started_scan_commit(self) -> None:
         self.write_task("Inbox/plan.md")

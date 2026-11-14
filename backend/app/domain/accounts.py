@@ -3,12 +3,12 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Literal
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 
 from app.domain.common import StrictModel, _nonblank
 
 
-Provider = Literal["google", "tasknotes"]
+Provider = Literal["google", "tasknotes", "github", "gitlab"]
 AuthorizationStatus = Literal[
     "staging",
     "connected",
@@ -25,12 +25,25 @@ class SourceAccount(StrictModel):
     provider: Provider
     external_identity: str
     display_name: str
+    instance_id: str | None = None
     created_at: datetime
 
     @field_validator("id", "external_identity", "display_name")
     @classmethod
     def identity_is_nonblank(cls, value: str) -> str:
         return _nonblank(value)
+    @field_validator("instance_id")
+    @classmethod
+    def instance_is_nonblank(cls, value: str | None) -> str | None:
+        return _nonblank(value) if value is not None else None
+
+    @model_validator(mode="after")
+    def validate_provider_instance(self) -> SourceAccount:
+        if self.provider in ("github", "gitlab") and self.instance_id is None:
+            raise ValueError("issue accounts require a verified provider instance")
+        if self.provider in ("google", "tasknotes") and self.instance_id is not None:
+            raise ValueError("Google and TaskNotes accounts are not instance-scoped")
+        return self
 
     @field_validator("created_at")
     @classmethod

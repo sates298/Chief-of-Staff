@@ -13,6 +13,7 @@ from app.domain.calendar_agenda import (
 )
 from app.domain.common import Availability, DateValue, DomainSnapshot, InstantValue, SourceRef, entity_id
 from app.persistence.sqlite import SQLiteSnapshot
+from app.domain.issues import IssueCoverage
 from app.domain.calendar_decisions import (
     CalendarRelationshipDecision,
     CalendarRelevanceDecision,
@@ -114,6 +115,8 @@ def make_snapshot(
         ),
         emails=empty,
         projects=(),
+        issue_coverage=IssueCoverage(),
+        active_task_project_ids=(),
         calendar_rules=rules or CalendarRuleSettings(),
         calendar_selections=tuple(
             CalendarSourceSelection(

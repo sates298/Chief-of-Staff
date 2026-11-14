@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator
 from fastapi import FastAPI
 
 from app.api.calendar import router as calendar_router
+from app.api.issues import router as issues_router
 from app.api.daily_brief import router as daily_brief_router
 from app.api.integrations import router as integrations_router
 from app.api.health import router as health_router
@@ -19,6 +20,7 @@ from app.integrations.google_calendar.adapter import GoogleCalendarProvider
 from app.persistence.calendars import CalendarPersistence
 from app.persistence.sqlite import SQLiteStore
 from app.security.credential_store import CredentialStore
+from app.integrations.issues.service import IssueIntegrationService
 from app.security.google_accounts import GoogleAccountService
 from app.security.key_handoff import KeyHandoff
 from app.integrations.tasknotes.service import TaskNotesSync
@@ -51,6 +53,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         google_accounts,
         GoogleCalendarProvider(),
     )
+    issue_service = IssueIntegrationService(store, key_handoff, settings)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -58,17 +61,25 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             store.initialize()
         except (OSError, sqlite3.Error) as exc:
             logger.error("SQLite initialization failed (%s)", type(exc).__name__)
-        await tasknotes_sync.start()
-        calendar_scheduler = asyncio.create_task(calendar_synchronizer.run())
+        calendar_scheduler: asyncio.Task[None] | None = None
         try:
+            await issue_service.start()
+            await tasknotes_sync.start()
+            calendar_scheduler = asyncio.create_task(calendar_synchronizer.run())
             yield
         finally:
-            calendar_scheduler.cancel()
             try:
-                await calendar_scheduler
-            except asyncio.CancelledError:
-                pass
-            await tasknotes_sync.stop()
+                if calendar_scheduler is not None:
+                    calendar_scheduler.cancel()
+                    try:
+                        await calendar_scheduler
+                    except asyncio.CancelledError:
+                        pass
+            finally:
+                try:
+                    await issue_service.stop()
+                finally:
+                    await tasknotes_sync.stop()
 
     application = FastAPI(title="Chief of Staff API", lifespan=lifespan)
     application.state.config = settings
@@ -76,6 +87,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     application.state.key_handoff = key_handoff
     application.state.credential_store = credential_store
     application.state.google_accounts = google_accounts
+    application.state.issue_service = issue_service
     application.state.tasknotes_sync = tasknotes_sync
     application.state.calendar_persistence = calendar_persistence
     application.state.calendar_synchronizer = calendar_synchronizer
@@ -84,6 +96,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     application.include_router(daily_brief_router)
     application.include_router(tasks_router)
     application.include_router(integrations_router)
+    application.include_router(issues_router)
     return application
 
 

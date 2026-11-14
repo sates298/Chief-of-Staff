@@ -41,6 +41,17 @@ _REQUIRED_TABLES = {
     "calendar_decision_sources",
     "calendar_rule_settings",
     "calendar_relationship_observations",
+    "provider_instances",
+    "issue_connections",
+    "issue_repositories",
+    "issue_connection_repositories",
+    "issue_workflow_mappings",
+    "issue_repository_states",
+    "issue_facts",
+    "issue_assignees",
+    "issue_observations",
+    "issue_credential_cleanup",
+    "issue_api_budgets",
 }
 
 
@@ -121,6 +132,24 @@ def _validate_database(
             required.add("tasknotes_configuration")
         elif version == TASKNOTES_MULTI_SOURCE_SCHEMA_VERSION:
             required.discard("tasknotes_legacy_configurations")
+        if version < 7:
+            required.difference_update(
+                {
+                    "provider_instances",
+                    "issue_connections",
+                    "issue_repositories",
+                    "issue_connection_repositories",
+                    "issue_workflow_mappings",
+                    "issue_repository_states",
+                    "issue_facts",
+                    "issue_assignees",
+                    "issue_observations",
+                }
+            )
+        if version < 12:
+            required.discard("issue_credential_cleanup")
+        if version < 13:
+            required.discard("issue_api_budgets")
     if not required.issubset(tables):
         raise ValueError("database is not a Chief of Staff application database")
 
@@ -287,6 +316,30 @@ def restore_backup(
                 )
                 _expire_restored_calendar_content(
                     destination, now=captured, timezone=timezone
+                )
+                destination.execute(
+                    """UPDATE issue_connections SET
+                           enabled = 0, identity_active = 0, auth_state = 'reconnect_required',
+                           credential_ref = NULL, workflow_credential_ref = NULL,
+                           verified_permissions_json = '[]',
+                           error_code = 'restore_reconnect_required', generation = generation + 1"""
+                )
+                destination.execute(
+                    """UPDATE issue_connection_repositories
+                       SET enabled = 0, generation = generation + 1"""
+                )
+                destination.execute(
+                    """UPDATE issue_repository_states
+                       SET issue_phase = 'disabled', workflow_phase = 'disabled',
+                           issues_complete = 0, workflow_complete = 0, eligibility_complete = 0,
+                           issue_error_code = 'restore_reconnect_required',
+                           workflow_error_code = 'restore_reconnect_required'"""
+                )
+                destination.execute(
+                    """UPDATE provider_instances SET
+                           configuration_generation = configuration_generation + 1,
+                           identity_generation = identity_generation + 1,
+                           data_generation = data_generation + 1"""
                 )
                 destination.execute("COMMIT")
                 _validate_database(destination)

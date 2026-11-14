@@ -23,7 +23,8 @@ export type ReasonCode = (typeof reasonCodes)[number];
 type SourcePhase = "pending" | "ready" | "error" | "disabled";
 type Capability = "tasks" | "calendars" | "emails";
 type SourceRef = {
-  account_id: string;
+  account_id: string | null;
+  instance_id: string | null;
   resource_kind: "task" | "calendar" | "calendar_event" | "email";
   namespace: string;
   external_id: string;
@@ -83,6 +84,26 @@ type TaskItem = {
   opportunity_for: string | null;
   project_id: string | null;
 };
+export type IssueAssignee = {
+  external_id: string;
+  login: string | null;
+  display_name: string | null;
+};
+export type IssueProvenance = {
+  provider: "github" | "gitlab";
+  instance_id: string;
+  instance_web_root: string;
+  repository_id: string;
+  repository_external_id: string;
+  repository_path: string;
+  repository_web_path: string;
+  issue_external_id: string;
+  number: string;
+  source_state: "open" | "closed";
+  workflow_value: string | null;
+  assignees: IssueAssignee[];
+  assignees_known: boolean;
+};
 export type TaskDetailResponse = {
   task: TaskItem & {
     source_priority: string | null;
@@ -94,8 +115,9 @@ export type TaskDetailResponse = {
   };
   description: string | null;
   project: Project | null;
-  source_state: SourceState | null;
+  source_states: SourceState[];
   stale: boolean;
+  issue: IssueProvenance | null;
 };
 type TaskSectionData = {
   today: TaskItem[];
@@ -509,8 +531,14 @@ function parseProject(value: unknown, path: string): Project {
 
 function parseSourceRef(value: unknown, path: string): SourceRef {
   const row = object(value, path);
+  const accountId = nullableText(row.account_id, `${path}.account_id`);
+  const instanceId = nullableText(row.instance_id, `${path}.instance_id`);
+  if ((accountId === null) === (instanceId === null)) {
+    throw new Error(`${path} must have exactly one account or instance owner`);
+  }
   return {
-    account_id: text(row.account_id, `${path}.account_id`),
+    account_id: accountId,
+    instance_id: instanceId,
     resource_kind: oneOf(
       row.resource_kind,
       ["task", "calendar", "calendar_event", "email"] as const,
@@ -571,10 +599,81 @@ function parseTask(value: unknown, path: string): TaskItem {
   };
 }
 
+function parseIssueAssignee(value: unknown, path: string): IssueAssignee {
+  const row = object(value, path);
+  return {
+    external_id: text(row.external_id, `${path}.external_id`),
+    login: nullableText(row.login, `${path}.login`),
+    display_name: nullableText(row.display_name, `${path}.display_name`),
+  };
+}
+
+function parseIssueProvenance(value: unknown, path: string): IssueProvenance {
+  const row = object(value, path);
+  const number = text(row.number, `${path}.number`);
+  if (!/^[1-9]\d*$/.test(number)) throw new Error(`${path}.number is invalid`);
+  const webRoot = text(row.instance_web_root, `${path}.instance_web_root`);
+  const parsedRoot = new URL(webRoot);
+  if (
+    parsedRoot.protocol !== "https:"
+    || parsedRoot.username !== ""
+    || parsedRoot.password !== ""
+    || parsedRoot.search !== ""
+    || parsedRoot.hash !== ""
+  ) throw new Error(`${path}.instance_web_root is invalid`);
+  const assignees = stringArray(row.assignees, parseIssueAssignee, `${path}.assignees`);
+  if (new Set(assignees.map((assignee) => assignee.external_id)).size !== assignees.length) {
+    throw new Error(`${path}.assignees contains duplicate IDs`);
+  }
+  return {
+    provider: oneOf(row.provider, ["github", "gitlab"] as const, `${path}.provider`),
+    instance_id: text(row.instance_id, `${path}.instance_id`),
+    instance_web_root: webRoot,
+    repository_id: text(row.repository_id, `${path}.repository_id`),
+    repository_external_id: text(row.repository_external_id, `${path}.repository_external_id`),
+    repository_path: text(row.repository_path, `${path}.repository_path`),
+    repository_web_path: text(row.repository_web_path, `${path}.repository_web_path`),
+    issue_external_id: text(row.issue_external_id, `${path}.issue_external_id`),
+    number,
+    source_state: oneOf(row.source_state, ["open", "closed"] as const, `${path}.source_state`),
+    workflow_value: nullableText(row.workflow_value, `${path}.workflow_value`),
+    assignees,
+    assignees_known: boolean(row.assignees_known, `${path}.assignees_known`),
+  };
+}
+
 export function parseTaskDetailResponse(value: unknown): TaskDetailResponse {
   const row = object(value, "task detail");
   const taskRow = object(row.task, "task detail.task");
   const task = parseTask(taskRow, "task detail.task");
+  const issue = row.issue === null
+    ? null
+    : parseIssueProvenance(row.issue, "task detail.issue");
+  if (issue !== null) {
+    if (
+      task.source.account_id !== null
+      || task.source.instance_id !== issue.instance_id
+      || task.source.resource_kind !== "task"
+      || task.source.namespace !== "issues"
+      || task.source.external_id !== issue.issue_external_id
+    ) throw new Error("task detail issue provenance does not match its source reference");
+  } else if (task.source.account_id === null) {
+    throw new Error("instance-owned task detail requires issue provenance");
+  }
+  const sourceStates = stringArray(
+    row.source_states,
+    parseSourceState,
+    "task detail.source_states",
+  );
+  if (new Set(sourceStates.map((state) => state.connection_id)).size !== sourceStates.length) {
+    throw new Error("task detail.source_states contains duplicate connections");
+  }
+  if (sourceStates.length === 0 || sourceStates.some((state) => state.capability !== "tasks")) {
+    throw new Error("task detail.source_states must contain task coverage");
+  }
+  if (issue !== null && sourceStates.some((state) => state.scope !== issue.repository_id)) {
+    throw new Error("task detail issue coverage does not match its repository");
+  }
   return {
     task: {
       ...task,
@@ -596,10 +695,9 @@ export function parseTaskDetailResponse(value: unknown): TaskDetailResponse {
     },
     description: nullableString(row.description, "task detail.description"),
     project: row.project === null ? null : parseProject(row.project, "task detail.project"),
-    source_state: row.source_state === null
-      ? null
-      : parseSourceState(row.source_state, "task detail.source_state"),
+    source_states: sourceStates,
     stale: boolean(row.stale, "task detail.stale"),
+    issue,
   };
 }
 

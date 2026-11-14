@@ -1,6 +1,6 @@
 # Daily Brief functionality implementation plan
 
-Updated: 2026-11-12. BRIEF-01/02 and shared configuration/SQLite snapshots are implemented. TaskNotes acquisition/details/refresh/backup have selected Brain inbox API/UI evidence; real change timing, iCloud failures and additional formats remain open. Calendar agenda/API/settings and read-only acquisition are implemented with default-off content gates; no live Calendar content was accessed. Gmail and full cross-domain BRIEF-04/05 remain incomplete. See [verification](../VERIFICATION.md). Functionality prefix: BRIEF.
+Updated: 2026-11-13. BRIEF-01/02, typed snapshots, selected-inbox TaskNotes acquisition/details/refresh/backup and gated Calendar agenda/API/settings/acquisition are implemented at their recorded scopes. Real TaskNotes timing/iCloud/additional formats and live Calendar access remain open. Issue setup/read/sync/projection is an unaccepted candidate; its approved P1 fixes passed scoped checks before rebase, not current combined-checkout acceptance. Calendar gates default off; Gmail and full cross-domain BRIEF-04/05 remain incomplete. See [verification](../VERIFICATION.md). Functionality prefix: BRIEF.
 
 ## When to read this doc
 
@@ -12,13 +12,13 @@ Make Daily Brief the first working product functionality on the shared domain fo
 
 Use [shared contracts](SHARED_CONTRACTS.md) for authority, identity, source state, configuration, persistence, milestone order and ownership. Domain producers: [email](EMAIL_PLAN.md), [tasks](TASK_PLAN.md), [calendars](CALENDAR_PLAN.md). These are one dependency graph, not four independently deployable systems.
 
-User-selected first providers: TaskNotes via an approved read-only task directory, Gmail / Google Workspace, and Google Calendar (both intended accounts and selected calendars). TaskNotes precedes Calendar acquisition; follow the [task MVP plan](TASK_PLAN.md) for source evidence, complete scope and implementation order. iCloud, Reminders and issue providers are subsequent work. Preserve seven sections, Polish UI, themes, read-only controls and opt-in sample mode. Local single-user Docker and SQLite are selected. No provider mutations/public hosting; local TaskNotes setup and source status are approved alongside the already implemented Google account-management screen.
+User-selected initial providers: TaskNotes via an approved read-only task directory, Gmail / Google Workspace, and Google Calendar (both intended accounts and selected calendars). TaskNotes preceded Calendar acquisition; follow the [task MVP plan](TASK_PLAN.md) for its source evidence and scope. On 2026-11-10 the user advanced [GitHub/GitLab issue integrations](ISSUE_INTEGRATIONS_PLAN.md) as the next task-provider delivery before Calendar/Gmail, but not the later Tasks view. iCloud and Reminders remain subsequent work. Preserve seven sections, Polish UI, themes, read-only controls and opt-in sample mode. Local single-user Docker and SQLite remain selected; no source mutations/public hosting.
 
 Initial operational delivery has no generated AI narrative or CoS suggestions. Email relevance can use only approved deterministic rules or remain explicitly uncertain. Changes since morning stays unavailable until BRIEF-G01 approves a non-AI baseline or later briefing-generation baseline. Retaining unavailable sections is intentional; do not call the full AI-powered product vision delivered.
 
 ## 2. Current state and confirmed decisions
 
-`backend/app/main.py` retains independent health and `GET /api/daily-brief` over consistent typed snapshots. Normal mode refreshes metadata-only API data; samples remain frontend-only. TaskNotes supplies lifecycle-managed read-only acquisition, persisted own bodies, reference-only archive metadata, detail/status APIs and selected-source UI evidence. Calendar adds a gated Google adapter, explicit selection, lifecycle synchronization, local rules/decisions and cached agenda/detail/settings APIs and UI. OAuth alone is not source selection. Gmail and generated briefings remain unimplemented; Calendar content gates default off.
+`backend/app/main.py` retains independent health and metadata-only `GET /api/daily-brief` over consistent typed snapshots; samples stay frontend-only. TaskNotes owns its lifecycle-managed read-only reader, complete own bodies, reference-only archive metadata and detail/status APIs. Calendar adds a gated Google adapter, explicit selection, lifecycle sync, local rules/decisions and cached agenda/detail/settings. Issue code adds explicit connection/repository/workflow selection, independent acquisition/coverage, instance-owned cached tasks and read-only details. Google OAuth is identity/consent, not source selection or readiness. Provider I/O stays outside GETs; Gmail/generated briefings remain absent.
 
 Keep the existing FastAPI/Uvicorn runtime, pinned requirements convention, Vite/nginx same-origin /api proxy and loopback Compose publication. Existing technical preferences are not reasons to replace working infrastructure. The historical scaffold and task-layout plans remain records of already implemented UI scope.
 
@@ -38,7 +38,7 @@ Proposed DailyBrief response fields:
 | summary | Section with nullable narrative and generated_at; initially disabled with reason ai_deferred and no generated timestamp |
 | metrics | Named `events`, `context_events`, `optional_events`, tasks, important_messages and alerts using the shared Metric contract; no `meetings` alias |
 | timeline | Section of chronological `AgendaData`: main commitments, context, optional/declined, excluded recovery, conflicts, counts/uncertainty and coverage/freshness |
-| tasks | Three product groups today/optional/future with stable IDs and independent status/deadline/plan/blocked/priority facts. Approved grouping/counts are in TASK_PLAN; unknown mappings remain in pending_rules. Full descriptions belong only in task details |
+| tasks | Three product groups today/optional/future with stable IDs and independent status/deadline/plan/blocked/priority facts. TaskNotes grouping/counts stay in TASK_PLAN. Issue policy adds only selected, open, eligible, authoritative mapped In progress to Today; issue Todo/Backlog stays outside every group even when dated. Unknown issue assignment/workflow prevents exact counts, not a backlog dump in pending_rules. Descriptions remain detail-only; see ISSUE_INTEGRATIONS_PLAN for acceptance gates |
 | attention | Section of factual findings with stable IDs and references to affected canonical items |
 | messages | Section of selected message projections and explicit assessment categories |
 | changes | Section with baseline_id?, baseline_at? and factual change entries; unavailable without an approved baseline |
@@ -86,7 +86,7 @@ Domain responsibilities and metric definitions:
 | Section/metric | Producer and rule boundary |
 | --- | --- |
 | Timeline / `events` | Calendar supplies local-day occurrences and distinct accepted/provisional count; context/optional/excluded counts and source-copy/conflict policy remain separate |
-| Tasks / tasks | TASK-04 implements approved groups/counts; current Brain mappings and API/UI are verified, while real change/failure timing and additional formats remain open |
+| Tasks / tasks | TASK-04 supplies TaskNotes groups/counts. The issue candidate adds only selected, open, eligible, mapped In progress; counts unique Today IDs before project filtering, preserves unknown/partial coverage, and adds neither a Tasks workspace nor changed TaskNotes grouping |
 | Messages / important_messages | EMAIL-04 supplies selected messages and assessments; EMAIL-G02 decides relevance/count semantics |
 | Attention / alerts | Deterministic approved calendar/task/email findings; deduplicate by stable finding/item identities; unknown rules/coverage remain visible |
 | Summary | No narrative or timestamp until later approved generation |
@@ -168,7 +168,7 @@ Recommended sequence:
 
 1. BRIEF-01 and canonical EMAIL-01/TASK-01/CAL-01 from the shared agreement.
 2. BRIEF-02 plus shared BRIEF-03; verify providers in EMAIL-02/TASK-02/CAL-02 as prerequisites allow.
-3. TaskNotes acquisition/projection/details/UI slice first, including only the shared BRIEF-03 acquisition/backup infrastructure it needs; then Calendar and Gmail under their own approvals. No dependency on Google consent/credential unlock for TaskNotes.
+3. TaskNotes acquisition/projection/details/UI slice first, including only the shared acquisition/backup infrastructure it needs. The user-selected next delivery is now ISSUE-00–06 for GitHub/GitLab; Calendar and Gmail follow under their own approvals. Issue delivery does not depend on Google acquisition or a Tasks screen; TaskNotes remains independent of credential unlock.
 4. BRIEF-04 only when all selected first-provider slices and their policies work. A partially connected deployment may be used honestly but is not this milestone's completion.
 5. Domain provider extensions and separately approved BRIEF-05 capabilities.
 

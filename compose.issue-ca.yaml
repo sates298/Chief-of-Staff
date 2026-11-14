@@ -1,0 +1,11 @@
+services:
+  backend:
+    environment:
+      COS_ISSUE_CA_BUNDLE_DIRECTORY: /run/issue-ca
+    volumes:
+      - type: bind
+        source: ${ISSUE_CA_BUNDLE_HOST_PATH:?Set ISSUE_CA_BUNDLE_HOST_PATH to the approved CA bundle directory}
+        target: /run/issue-ca
+        read_only: true
+        bind:
+          create_host_path: false
