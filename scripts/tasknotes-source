@@ -457,7 +457,7 @@ def _validate_running_context(context: dict[str, Any], backend: dict[str, Any] |
             raise CommandError("Compose backend volume access does not match the running service; refusing a writable or restricted mount change.")
         if mount_type == "bind":
             expected_source = str(Path(source).resolve())
-            if actual.get("Type") != "bind" or actual.get("Source") != expected_source:
+            if actual.get("Type") != "bind" or not _host_source_matches(expected_source, actual.get("Source")):
                 raise CommandError("Compose backend bind mounts do not match the running service; refusing an unexpected source change.")
         elif mount_type == "volume":
             definition = volume_definitions.get(source, {})
@@ -552,6 +552,15 @@ def _json_compose_path(path: str) -> str:
     return path.replace("$", "$$")
 
 
+def _host_source_matches(expected: str, actual: Any) -> bool:
+    if not isinstance(actual, str) or not Path(expected).is_absolute():
+        return False
+    # Docker Desktop exposes macOS host paths through this exact daemon-side alias.
+    return actual == expected or (
+        sys.platform == "darwin" and actual == f"/host_mnt{expected}"
+    )
+
+
 def _mount_manifest(sources: list[dict[str, str | None]]) -> dict[str, Any]:
     return {
         "version": 1,
@@ -641,7 +650,11 @@ def _active_mounts_match(backend: dict[str, Any] | None, registry: dict[str, Any
     ):
         return False
     for destination, value in expected.items():
-        if actual.get(destination) != value:
+        actual_source, actual_read_only = actual.get(destination, (None, False))
+        if (
+            not _host_source_matches(value[0], actual_source)
+            or actual_read_only != value[1]
+        ):
             return False
     return True
 

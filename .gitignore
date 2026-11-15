@@ -9,4 +9,5 @@ __pycache__/
 /data/
 /backend/data/
 .tasknotes-local/
+/.tasknotes-standalone/
 /secrets

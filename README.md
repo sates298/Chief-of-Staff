@@ -14,6 +14,74 @@ Timeline entries preserve occurrence identity and provider status, show compact 
 
 ## Run with Docker Compose
 
+### Independent standalone installation
+
+Use this for a new, separate Compose project; it leaves `compose.yaml` and existing project overrides untouched. The project name defaults to `chief-of-staff-standalone` and its `standalone_data` and `standalone_credentials` volumes are separate from existing installations. It does not copy or migrate an old database or credential vault. Never overwrite an existing `.env` blindly.
+
+If this checkout has no `.env`, copy the example once; it selects standalone for plain Compose commands:
+
+```sh
+cp .env.example .env
+docker compose up --build -d
+```
+
+Open <http://127.0.0.1:8080>. Both published services bind to loopback. If changing `FRONTEND_PORT`, set `COS_PUBLIC_ORIGIN` to the matching `http://127.0.0.1:<port>`. `down` preserves standalone volumes; do not add `-v` unless deliberately deleting this installation.
+
+Compose can create the empty `secrets/standalone/google` and `secrets/standalone/issue-ca` configuration directories. OAuth and CA files are optional for startup. The mounts are read-only; registering TaskNotes folders remains explicit and never creates source folders. A fresh installation starts with no provider accounts or registered sources. Mounting configuration is not provider consent; Calendar data and backup-readiness gates remain `false` and no storage/backup privacy attestation is implied. Gmail, Jira and Apple Reminders are not implemented; GitHub/GitLab issue acceptance gaps remain unchanged.
+
+#### Register TaskNotes folders (optional)
+
+Start the standalone stack first, then register only an existing, explicitly selected task folder:
+
+```sh
+./scripts/tasknotes-source \
+  --registry-dir .tasknotes-standalone \
+  --project-name chief-of-staff-standalone \
+  --compose-file compose.standalone.yaml \
+  --project-directory "$PWD" \
+  add "/absolute/path/to/Tasks"
+```
+
+For an archive, pass `--archive "/absolute/path/to/Archive"` after `add` and the task path. The helper writes its private registry and generated read-only per-folder binds under `.tasknotes-standalone`; it does not mount a vault or parent directory, read source Markdown, or write source folders. This registry is separate from `.tasknotes-local`.
+
+Registration grants Docker access only; it does not create a CoS integration. Open <http://127.0.0.1:8080/integrations> and explicitly create a TaskNotes integration using the same absolute task-folder path.
+
+On macOS Docker Desktop, `docker inspect` may report a bind source as `/host_mnt` followed by the exact host path. The helper accepts only that exact alias on macOS; it still requires the registered source and read-only bind.
+
+After successful registration, update the local `.env` line to:
+
+```dotenv
+COMPOSE_FILE=compose.standalone.yaml:.tasknotes-standalone/tasknotes-source.compose.json
+```
+
+The colon is the Compose file-list separator on macOS/Linux. Keep this order; plain `docker compose up --build -d` now includes the generated mounts without repeated `-f` flags. Do not edit the generated JSON or manifest. Later manual credential commands must use both files in this same order; if no TaskNotes folder is registered, use only `compose.standalone.yaml`.
+
+#### Optional Google OAuth and custom issue CA
+
+Place the Google Desktop OAuth client at `secrets/standalone/google/google_oauth_client` (exact basename, no `.json` suffix). The existing backend check still requires UID `1000` and mode `600`; verify inside the running backend and do not broaden permissions:
+
+`install -m 600` sets the required file mode; verify the mounted file is also owned by backend UID `1000`.
+
+```sh
+install -m 600 \
+  /path/to/downloaded-desktop-oauth-client.json \
+  secrets/standalone/google/google_oauth_client
+docker compose exec backend stat -c '%u:%g %a %n' /run/secrets/google_oauth_client
+```
+
+For a custom GitLab CA, place the approved bundle directly under `secrets/standalone/issue-ca` and select its safe filename in Integracje. Keep TLS verification enabled. Neither file is required just to start Compose, and credentials or CA material are not copied from another installation.
+
+#### Standalone credential key
+
+The macOS Keychain key is global; an existing item is reused, never reset for this project. Run `init-key` only if no item exists, with the standalone backend running and its credential volume empty; the guarded command refuses a nonempty or uninspectable vault. Never use `reset-key` for standalone setup. With TaskNotes registered, use the exact standalone project and ordered file context:
+
+```sh
+swift scripts/cos-security.swift init-key --project-name chief-of-staff-standalone --project-directory "$PWD" --compose-file compose.standalone.yaml --compose-file .tasknotes-standalone/tasknotes-source.compose.json
+swift scripts/cos-security.swift unlock --project-name chief-of-staff-standalone --project-directory "$PWD" --compose-file compose.standalone.yaml --compose-file .tasknotes-standalone/tasknotes-source.compose.json
+```
+
+Without a registered TaskNotes folder, omit the second `--compose-file .tasknotes-standalone/tasknotes-source.compose.json` option. The key is not mounted: unlock is manual after each backend/container restart, with no promise of unattended credential availability.
+
 **Combined integration is not release-accepted:** historical post-rebase frontend/type/production builds, isolated startup and limited migration/API/UI checks passed, but the backend suite had one error and one failure with explicit coverage gaps. See [historical post-rebase evidence](docs/VERIFICATION.md#rebase-onto-develop-verification); it does not establish acceptance of the latest TaskNotes multi-source combination. Commands below are not approval to upgrade a configured installation or enable real issue sources. Do not point this code at a prerebase issue-bearing database (the experimental issue-only schema 10 or earlier combined schema 11) without a separately verified migration plan; those issue migration histories differ from the current upstream-first sequence.
 
 The latest rebase includes TaskNotes multi-source changes from `develop` at `5e13762`, with schema 13 preserving upstream migrations 1–6 before issue migrations 7–13. See [current rebase compatibility checks](docs/VERIFICATION.md#rebase-onto-tasknotes-multi-source-develop--2026-11-14); earlier acceptance gaps remain open.

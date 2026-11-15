@@ -72,9 +72,69 @@ class TaskNotesSourceCliTests(unittest.TestCase):
             with self.assertRaises(HELPER.CommandError):
                 HELPER._validate_sources(overlapping_archive)
 
+    def test_compose_validation_accepts_desktop_host_alias_only_on_macos(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            host_directory = root / "google"
+            host_directory.mkdir()
+            expected_source = str(host_directory)
+            context = {
+                "project_name": "synthetic",
+                "compose_files": [],
+                "env_files": [],
+                "project_directory": str(root),
+            }
+            compose_config = {
+                "services": {
+                    "backend": {
+                        "environment": {},
+                        "ports": [],
+                        "volumes": [
+                            {
+                                "type": "bind",
+                                "source": expected_source,
+                                "target": "/run/secrets",
+                                "read_only": True,
+                            }
+                        ],
+                        "tmpfs": [],
+                    }
+                },
+                "volumes": {},
+            }
+
+            def validate(actual_source: str, *, read_only: bool = True) -> None:
+                backend = {
+                    "Config": {"Env": []},
+                    "HostConfig": {"PortBindings": {}, "Tmpfs": {}},
+                    "Mounts": [
+                        {
+                            "Type": "bind",
+                            "Source": actual_source,
+                            "Destination": "/run/secrets",
+                            "RW": not read_only,
+                        }
+                    ],
+                }
+                with patch.object(HELPER, "_run_json", return_value=compose_config):
+                    HELPER._validate_running_context(context, backend)
+
+            desktop_alias = f"/host_mnt{expected_source}"
+            with patch.object(HELPER.sys, "platform", "darwin"):
+                validate(desktop_alias)
+                with self.assertRaises(HELPER.CommandError):
+                    validate(f"/unrelated{expected_source}")
+                with self.assertRaises(HELPER.CommandError):
+                    validate(desktop_alias, read_only=False)
+
+            with patch.object(HELPER.sys, "platform", "linux"):
+                validate(expected_source)
+                with self.assertRaises(HELPER.CommandError):
+                    validate(desktop_alias)
+
     def test_mount_drift_rejects_legacy_and_unregistered_source_paths(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             task_root = root / "tasks"
             task_root.mkdir()
             manifest = root / "manifest.json"
@@ -101,19 +161,63 @@ class TaskNotesSourceCliTests(unittest.TestCase):
             }
 
             self.assertTrue(HELPER._active_mounts_match(backend, registry, manifest))
-            backend["Mounts"].append(
-                {"Destination": "/source", "Source": str(task_root), "RW": False}
-            )
-            self.assertFalse(HELPER._active_mounts_match(backend, registry, manifest))
-            backend["Mounts"].pop()
-            backend["Mounts"].append(
-                {
-                    "Destination": "/sources/unknown/tasks",
-                    "Source": str(task_root),
-                    "RW": False,
+            desktop_backend = {
+                "Config": backend["Config"],
+                "Mounts": [
+                    dict(mount, Source=f"/host_mnt{mount['Source']}")
+                    for mount in backend["Mounts"]
+                ],
+            }
+            with patch.object(HELPER.sys, "platform", "darwin"):
+                self.assertTrue(
+                    HELPER._active_mounts_match(desktop_backend, registry, manifest)
+                )
+
+                wrong_source = {
+                    "Config": backend["Config"],
+                    "Mounts": [dict(mount) for mount in desktop_backend["Mounts"]],
                 }
-            )
-            self.assertFalse(HELPER._active_mounts_match(backend, registry, manifest))
+                wrong_source["Mounts"][1]["Source"] = f"/unrelated{task_root}"
+                self.assertFalse(
+                    HELPER._active_mounts_match(wrong_source, registry, manifest)
+                )
+
+                writable = {
+                    "Config": backend["Config"],
+                    "Mounts": [dict(mount) for mount in desktop_backend["Mounts"]],
+                }
+                writable["Mounts"][1]["RW"] = True
+                self.assertFalse(HELPER._active_mounts_match(writable, registry, manifest))
+
+                legacy = {
+                    "Config": backend["Config"],
+                    "Mounts": [dict(mount) for mount in desktop_backend["Mounts"]],
+                }
+                legacy["Mounts"].append(
+                    {"Destination": "/source", "Source": str(task_root), "RW": False}
+                )
+                self.assertFalse(HELPER._active_mounts_match(legacy, registry, manifest))
+
+                unregistered = {
+                    "Config": backend["Config"],
+                    "Mounts": [dict(mount) for mount in desktop_backend["Mounts"]],
+                }
+                unregistered["Mounts"].append(
+                    {
+                        "Destination": "/sources/unknown/tasks",
+                        "Source": f"/host_mnt{task_root}",
+                        "RW": False,
+                    }
+                )
+                self.assertFalse(
+                    HELPER._active_mounts_match(unregistered, registry, manifest)
+                )
+
+            with patch.object(HELPER.sys, "platform", "linux"):
+                self.assertFalse(
+                    HELPER._active_mounts_match(desktop_backend, registry, manifest)
+                )
+
 
     def test_identical_manifest_keeps_the_bind_source_inode(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -164,7 +268,7 @@ class TaskNotesSourceCliTests(unittest.TestCase):
 
     def test_matching_mounts_require_healthy_backend_before_noop_success(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             task_root = root / "Tasks"
             task_root.mkdir()
             registry_dir = root / "private"

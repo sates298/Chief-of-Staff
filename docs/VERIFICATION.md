@@ -708,3 +708,37 @@ Backup validation now gates required issue tables by their introduction versions
 All six backup tests passed after the correction, including a missing fixture transaction commit found on the first focused retry. The actual genuine upstream-v6 restore and populated v6-to-v13 migration smoke also passed, preserving the synthetic task body and valid foreign keys. Together with the earlier passing paths, **246 backend tests passed across the scoped runs**; the two documented unrelated failures were excluded and not repaired. Remote CI was not run.
 
 The disposable production stack and its synthetic volumes were removed; existing installations were untouched. Prerebase issue-bearing schema-10/schema-11 databases have a different migration history and are not approved for automatic upgrade by these checks.
+
+## Universal standalone Compose — 2026-11-15
+
+Branch: `feat/universal-compose`. Packaging adds `compose.standalone.yaml` and `.env.example`; the existing base and opt-in overrides remain unchanged. After one-time local configuration, plain `docker compose up --build -d` selects the independent stack. Its data and encrypted-credential volumes are project-scoped and distinct from base-installation volumes. Calendar content and backup-readiness gates remain false by default.
+
+### Exercised packaging and runtime
+
+- Frontend typecheck, production build and both existing project-color tests passed.
+- The existing TaskNotes host-helper suite initially reported two failures with macOS's non-canonical `/var` temporary-fixture paths. With canonical `TMPDIR=/private/tmp`, all 10 existing tests passed; no product path validation was relaxed for those fixtures.
+- Docker Compose 2.39.2 validated the standalone configuration and built both production images. Plain `docker compose up --build -d --wait` from a disposable deployment sandbox with its own `.env` created exactly two healthy services and separate `standalone_data` / `standalone_credentials` volumes. Verification used project `cos-universal-verify-20261115`, ports 22800/22880, synthetic resources only and no existing installation.
+- Direct and frontend-proxied health, Daily Brief, Google status, TaskNotes status and issue status returned HTTP 200. The fresh installation had no provider accounts or selected sources, a locked vault and no fabricated briefing content; an incorrect management request marker returned 403.
+- Startup succeeded without OAuth or CA files. Adding a synthetic Desktop OAuth client to the dedicated read-only Google directory made `client_configured=true` without restart. After Docker Desktop observed file mode 644, status correctly reported false; the first immediate post-`chmod` assertion preceded permission propagation. Mode 600 was restored. Backend UID 1000, read-only configuration binds and project-specific volume names were inspected. A synthetic marker verified the optional CA directory mount without a provider/TLS request.
+- Two local synthetic source selections persisted across backend restart and reported `mount_required` / `task_root_mount_required` before registration. A random disposable key delivered through the existing stdin handoff unlocked only the smoke vault; backend restart returned it to locked. No macOS Keychain item or real provider credential was accessed.
+- The actual production UI rendered Daily Brief and separate TaskNotes/Google/GitHub/GitLab setup controls. Desktop light/dark and 390px dark screenshots were inspected; narrow document client/scroll widths both measured 390. The browser console was empty. No UI product changes were made.
+- The shipped Swift helper's `validate-compose-context` command accepted the explicit standalone project/file/environment context without accessing Keychain or changing a service.
+
+### Runtime compatibility finding
+
+The real TaskNotes registration command initially refused activation because current Docker Desktop reports host bind sources as `/host_mnt/<absolute-host-path>`, while Compose configuration contains the original absolute host path. This was reproduced for both a private temporary directory and a normal `/Users/Shared` deployment sandbox. Exact source-string checks in the existing host helper rejected the dedicated standalone configuration mounts before any deployment change.
+
+The helper now accepts the exact host source or its exact `/host_mnt` alias on macOS only, in both deployment-context validation and active source/manifest verification. Other platforms retain exact identity; wrong folders, writable source binds and unregistered/legacy source mounts remain rejected. Regressions cover these boundaries. The two existing affected macOS test fixtures now canonicalize their temporary roots rather than weakening validation; the final host-helper run passed all **11 tests** with the default environment.
+
+Post-correction real CLI/API/UI proof:
+
+- Registered two synthetic folders, including a path containing Unicode, spaces and a literal dollar sign, plus an explicitly selected archive. The helper reported healthy, accessible read-only mounts. Both configured sources reached `ready`, and the real Daily Brief API counted two tasks.
+- Removed the selected archive through `add ... --no-archive` and inspected the actual backend: the archive mount disappeared while both task-folder binds remained. A nonexistent source folder was refused and was not created.
+- Added the generated source fragment to the sandbox's local `COMPOSE_FILE` once, stopped/removed only that project's containers with plain `docker compose down`, then ran plain `docker compose up --build -d --wait`. Both services became healthy with the same project-scoped volumes, source identities and task count. All configuration/source binds remained read-only; no extra stack was required.
+- The real production UI displayed both imported task titles and count 2. Opening the first task showed its persisted synthetic body and ready source state. The final browser console was empty, the credential vault was locked after recreation, and inspected startup/request logs contained no error lines.
+
+### Scope limits
+
+These checks do not enable Calendar content, authorize another real TaskNotes folder, exercise live GitHub/GitLab or Google APIs, or close the previously documented provider/Calendar acceptance gaps. The known unrelated backend failures were not rerun; remote CI was not run. Credential startup remains explicitly manual after backend recreation.
+
+The supervised smaller-model worker implemented packaging, documentation and the bounded helper correction; coordinator review/runtime verification and one canonical test-fixture correction followed. No merge, push or commit was performed. The dedicated browser tab, smoke containers/network/volumes/image tags, fixture directories and screenshots were removed after verification; existing installations and local configuration were untouched.

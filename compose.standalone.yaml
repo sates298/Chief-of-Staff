@@ -1,0 +1,36 @@
+name: ${COMPOSE_PROJECT_NAME:-chief-of-staff-standalone}
+
+services:
+  backend:
+    extends:
+      file: compose.yaml
+      service: backend
+    environment:
+      COS_ISSUE_CA_BUNDLE_DIRECTORY: /run/issue-ca
+    volumes:
+      - type: volume
+        source: standalone_data
+        target: /data
+      - type: volume
+        source: standalone_credentials
+        target: /var/lib/cos-secrets
+      - type: bind
+        source: ./secrets/standalone/google
+        target: /run/secrets
+        read_only: true
+        bind:
+          create_host_path: true
+      - type: bind
+        source: ./secrets/standalone/issue-ca
+        target: /run/issue-ca
+        read_only: true
+        bind:
+          create_host_path: true
+  frontend:
+    extends:
+      file: compose.yaml
+      service: frontend
+
+volumes:
+  standalone_data:
+  standalone_credentials:
