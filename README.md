@@ -27,7 +27,7 @@ docker compose up --build -d
 
 Open <http://127.0.0.1:8080>. Both published services bind to loopback. If changing `FRONTEND_PORT`, set `COS_PUBLIC_ORIGIN` to the matching `http://127.0.0.1:<port>`. `down` preserves standalone volumes; do not add `-v` unless deliberately deleting this installation.
 
-Compose can create the empty `secrets/standalone/google` and `secrets/standalone/issue-ca` configuration directories. OAuth and CA files are optional for startup. The mounts are read-only; registering TaskNotes folders remains explicit and never creates source folders. A fresh installation starts with no provider accounts or registered sources. Mounting configuration is not provider consent; Calendar data and backup-readiness gates remain `false` and no storage/backup privacy attestation is implied. Gmail, Jira and Apple Reminders are not implemented; GitHub/GitLab issue acceptance gaps remain unchanged.
+Compose can create the empty `secrets/standalone/issue-ca` directory and mounts it read-only. Google OAuth is optional through `compose.google.yaml`; standalone does not mount `/run/secrets` as a directory. Registering TaskNotes folders remains explicit and never creates source folders. A fresh installation starts with no provider accounts or registered sources. Mounting configuration is not provider consent; Calendar data and backup-readiness gates remain `false` and no storage/backup privacy attestation is implied. Gmail, Jira and Apple Reminders are not implemented; GitHub/GitLab issue acceptance gaps remain unchanged.
 
 #### Register TaskNotes folders (optional)
 
@@ -54,22 +54,43 @@ After successful registration, update the local `.env` line to:
 COMPOSE_FILE=compose.standalone.yaml:.tasknotes-standalone/tasknotes-source.compose.json
 ```
 
-The colon is the Compose file-list separator on macOS/Linux. Keep this order; plain `docker compose up --build -d` now includes the generated mounts without repeated `-f` flags. Do not edit the generated JSON or manifest. Later manual credential commands must use both files in this same order; if no TaskNotes folder is registered, use only `compose.standalone.yaml`.
+The colon is the Compose file-list separator on macOS/Linux. Keep this order; plain `docker compose up --build -d` now includes the generated mounts without repeated `-f` flags. Do not edit the generated JSON or manifest. Preserve any Google override in this list and in host-helper invocations; pass `--compose-file compose.google.yaml` when enabled. Later manual credential commands must use the same complete ordered file context.
 
 #### Optional Google OAuth and custom issue CA
 
-Place the Google Desktop OAuth client at `secrets/standalone/google/google_oauth_client` (exact basename, no `.json` suffix). The existing backend check still requires UID `1000` and mode `600`; verify inside the running backend and do not broaden permissions:
+To enable Google authorization during normal startup, place the Desktop OAuth JSON at `secrets/google-oauth-client.json` and append `compose.google.yaml` to the existing `.env` file list:
 
-`install -m 600` sets the required file mode; verify the mounted file is also owned by backend UID `1000`.
+```dotenv
+COMPOSE_FILE=compose.standalone.yaml:compose.google.yaml
+```
+
+If TaskNotes is registered, keep its generated override too, for example `compose.standalone.yaml:.tasknotes-standalone/tasknotes-source.compose.json:compose.google.yaml`. Keep the existing project name, environment and volumes. The Google override mounts only the client file read-only at `/run/secrets/google_oauth_client`; do not also mount its parent `/run/secrets` read-only, because Docker cannot create the nested file mountpoint there.
 
 ```sh
-install -m 600 \
-  /path/to/downloaded-desktop-oauth-client.json \
-  secrets/standalone/google/google_oauth_client
+chmod 600 secrets/google-oauth-client.json
+docker compose config -q
+docker compose up --build -d
 docker compose exec backend stat -c '%u:%g %a %n' /run/secrets/google_oauth_client
 ```
 
-For a custom GitLab CA, place the approved bundle directly under `secrets/standalone/issue-ca` and select its safe filename in Integracje. Keep TLS verification enabled. Neither file is required just to start Compose, and credentials or CA material are not copied from another installation.
+The backend requires UID `1000` and mode `600`; verify the mounted file and do not broaden permissions. Set `GOOGLE_OAUTH_CLIENT_FILE` in `.env` to use a different host file. The Google override requires that file to exist before startup. Without the override, standalone starts without an OAuth file. The old `secrets/standalone/google/google_oauth_client` directory layout is no longer mounted; explicitly provision the client at the selected file path instead.
+
+If TaskNotes was registered before Google was enabled, adopt the new file list after the Google-enabled backend is running and healthy:
+
+```sh
+./scripts/tasknotes-source \
+  --registry-dir .tasknotes-standalone \
+  --project-name chief-of-staff-standalone \
+  --project-directory "$PWD" \
+  --compose-file compose.standalone.yaml \
+  --compose-file .tasknotes-standalone/tasknotes-source.compose.json \
+  --compose-file compose.google.yaml \
+  adopt-context
+```
+
+For a customized installation, supply its actual complete ordered file list and the same explicit `--env-file` options used at registration. `adopt-context` accepts only backend file-secret configuration changes; the project, project directory, interpolation env-file list and all non-secret Compose settings must remain unchanged. It verifies the running backend, registered folder mounts, active manifest and health before updating the registry and last-known-good context. It does not recreate containers, change source identities or unlock credentials. Normal `add`, `apply` and `restore` never adopt `.env` changes implicitly. On refusal, correct the deployment context rather than editing or deleting the private registry.
+
+For a custom GitLab CA, place the approved bundle directly under `secrets/standalone/issue-ca` and select its safe filename in Integracje. Keep TLS verification enabled. No CA file is required just to start Compose, and credentials or CA material are not copied from another installation.
 
 #### Standalone credential key
 
@@ -80,7 +101,7 @@ swift scripts/cos-security.swift init-key --project-name chief-of-staff-standalo
 swift scripts/cos-security.swift unlock --project-name chief-of-staff-standalone --project-directory "$PWD" --compose-file compose.standalone.yaml --compose-file .tasknotes-standalone/tasknotes-source.compose.json
 ```
 
-Without a registered TaskNotes folder, omit the second `--compose-file .tasknotes-standalone/tasknotes-source.compose.json` option. The key is not mounted: unlock is manual after each backend/container restart, with no promise of unattended credential availability.
+Without a registered TaskNotes folder, omit the second `--compose-file .tasknotes-standalone/tasknotes-source.compose.json` option. When Google is enabled, append `--compose-file compose.google.yaml` to both commands, matching the complete ordered `.env` file list. The key is not mounted: unlock is manual after each backend/container restart, with no promise of unattended credential availability.
 
 **Combined integration is not release-accepted:** historical post-rebase frontend/type/production builds, isolated startup and limited migration/API/UI checks passed, but the backend suite had one error and one failure with explicit coverage gaps. See [historical post-rebase evidence](docs/VERIFICATION.md#rebase-onto-develop-verification); it does not establish acceptance of the latest TaskNotes multi-source combination. Commands below are not approval to upgrade a configured installation or enable real issue sources. Do not point this code at a prerebase issue-bearing database (the experimental issue-only schema 10 or earlier combined schema 11) without a separately verified migration plan; those issue migration histories differ from the current upstream-first sequence.
 
@@ -172,6 +193,8 @@ Docker folder access is a separate host operation from adding a source in Integr
 ```
 
 Use the first `add` form without an archive when none is needed. Registration does not create a CoS integration; configure the same absolute path separately in Integracje. Repeating an existing task path is idempotent; `--archive` adds/replaces that folder's archive and `--no-archive` removes it. The helper reads no source Markdown, writes no source folder, mounts no common parent or Obsidian configuration, uses `create_host_path: false`, and does not expose a Docker socket to the app. It discovers one running Compose backend from Docker labels; if the project is ambiguous or uses an additional interpolation env file, pass the actual context before the subcommand with `--project-name`, repeated ordered `--compose-file`, optional repeated `--env-file`, and `--project-directory`. It filters recognized obsolete TaskNotes overrides before validating files, validates staged/final Compose configuration, and compares active manifest content plus selected read-only mounts. An unchanged `apply` checks backend health before skipping recreation; a changed configuration waits for health and verifies the active manifest and folder access. Explicit `restore` always force-recreates only the backend from last-known-good configuration, then verifies health and actual manifest/folder access; this host check does not claim per-source TaskNotes readiness. The helper never runs `compose down` or removes volumes.
+
+Declared file-backed Compose secrets (including the Google OAuth client) are preserved during registration, apply and restore. The helper checks each secret's exact source and container target and requires a read-only bind; macOS Docker Desktop's exact `/host_mnt` source alias is supported. Unknown, missing, duplicate, writable or mismatched secret mounts are refused. External and environment-backed secrets are unsupported. Keep the active Google override in the same Compose context; the helper never reads secret contents.
 
 Backend recreation clears the in-memory Google credential key. If Google access is locked afterward, unlock manually; the helper never reads Keychain or unlocks automatically. The bare command applies only to the default source-free project:
 

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import re
@@ -14,8 +15,9 @@ import tempfile
 import time
 import unicodedata
 import uuid
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
+
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_REGISTRY = REPO_ROOT / ".tasknotes-local"
@@ -484,6 +486,74 @@ def _validate_running_context(context: dict[str, Any], backend: dict[str, Any] |
     actual_tmpfs = backend.get("HostConfig", {}).get("Tmpfs", {}) or {}
     if not isinstance(actual_tmpfs, dict) or set(actual_tmpfs) != tmpfs_targets:
         raise CommandError("Compose temporary mounts do not match the running service; refusing an unexpected security change.")
+    service_secrets = desired.get("secrets", [])
+    secret_definitions = config.get("secrets", {}) if isinstance(config, dict) else {}
+    if not isinstance(service_secrets, list) or not isinstance(secret_definitions, dict):
+        raise CommandError("Compose backend secret configuration is malformed.")
+    secret_targets: set[str] = set()
+    for declaration in service_secrets:
+        if isinstance(declaration, str):
+            source_name, target_value = declaration, declaration
+        elif isinstance(declaration, dict):
+            source_name = declaration.get("source")
+            target_value = declaration.get("target")
+        else:
+            raise CommandError("Compose backend secret configuration is malformed.")
+        definition = secret_definitions.get(source_name) if isinstance(source_name, str) else None
+        if (
+            not isinstance(source_name, str)
+            or not source_name
+            or not isinstance(definition, dict)
+            or not isinstance(definition.get("file"), str)
+            or not definition["file"]
+            or "\x00" in definition["file"]
+            or "environment" in definition
+            or ("external" in definition and definition["external"] is not False)
+        ):
+            raise CommandError("Compose backend secret is unknown or is not a file-backed secret.")
+        if target_value is None:
+            target_value = source_name
+        file_source = Path(definition["file"])
+        if not file_source.is_absolute():
+            file_source = Path(context["project_directory"]) / file_source
+        try:
+            expected_source = str(file_source.resolve())
+        except (OSError, RuntimeError):
+            raise CommandError("Compose backend secret source is malformed.") from None
+
+        if not isinstance(target_value, str) or not target_value or "\\" in target_value or "\x00" in target_value:
+            raise CommandError("Compose backend secret target is malformed.")
+        parts = target_value.split("/")
+        if target_value.startswith("/"):
+            if target_value.startswith("//") or any(part in {"", ".", ".."} for part in parts[1:]):
+                raise CommandError("Compose backend secret target is not canonical.")
+            target = target_value
+        else:
+            if any(part in {"", ".", ".."} for part in parts):
+                raise CommandError("Compose backend secret target is not canonical.")
+            target = str(PurePosixPath("/run/secrets") / target_value)
+        if (
+            str(PurePosixPath(target)) != target
+            or target in expected_targets
+            or target in tmpfs_targets
+            or target in secret_targets
+        ):
+            raise CommandError("Compose backend secret target collides with another mount or is not canonical.")
+        secret_targets.add(target)
+        matches = [
+            row for row in actual_mounts
+            if isinstance(row, dict) and row.get("Destination") == target
+        ]
+        if len(matches) != 1:
+            raise CommandError("Compose backend secrets do not match the running service; refusing an unexpected secret change.")
+        actual = matches[0]
+        if (
+            actual.get("Type") != "bind"
+            or actual.get("RW") is not False
+            or not _host_source_matches(expected_source, actual.get("Source"))
+        ):
+            raise CommandError("Compose backend file secrets do not match the running service; refusing an unexpected source or access change.")
+
     allowed_extra_targets = {MANIFEST_CONTAINER_PATH, "/source", "/archive"} | {
         mount.get("Destination")
         for mount in actual_mounts
@@ -495,7 +565,7 @@ def _validate_running_context(context: dict[str, Any], backend: dict[str, Any] |
         if not isinstance(mount, dict):
             raise CommandError("Docker returned invalid backend mount metadata.")
         target = mount.get("Destination")
-        if target in expected_targets:
+        if target in expected_targets or target in secret_targets:
             continue
         if target in tmpfs_targets:
             if mount.get("Type") != "tmpfs":
@@ -793,6 +863,56 @@ def _deploy(
     print("This verifies host mounts only; TaskNotes source freshness/readiness appears per integration in Integracje.")
 
 
+def _compose_without_secrets(context: dict[str, Any]) -> dict[str, Any]:
+    config = _run_json(
+        _compose_arguments(context) + ["config", "--format", "json"],
+        cwd=Path(context["project_directory"]),
+    )
+    if not isinstance(config, dict):
+        raise CommandError("Compose returned an invalid configuration.")
+    services = config.get("services")
+    backend = services.get("backend") if isinstance(services, dict) else None
+    if not isinstance(backend, dict):
+        raise CommandError("Compose configuration has no backend service.")
+    sanitized = copy.deepcopy(config)
+    sanitized.pop("secrets", None)
+    sanitized["services"]["backend"].pop("secrets", None)
+    return sanitized
+
+
+def _adopt_context(args: argparse.Namespace, registry_dir: Path) -> None:
+    registry = _registry_data(registry_dir)
+    if registry is None:
+        raise CommandError("No private TaskNotes registry exists; register a folder with add first.")
+    candidate = _context_from_args(args)
+    if candidate is None:
+        raise CommandError("adopt-context requires --project-name and at least one --compose-file.")
+    saved = _clean_context(registry["context"])
+    if any(
+        candidate[field] != saved[field]
+        for field in ("project_name", "project_directory", "env_files")
+    ):
+        raise CommandError("adopt-context cannot change the Compose project, project directory, or environment files.")
+    backend = _container_for_project(saved["project_name"])
+    if backend is None:
+        raise CommandError("The saved Compose project's backend is not running; no deployment was changed.")
+    if _compose_without_secrets(saved) != _compose_without_secrets(candidate):
+        raise CommandError("Compose settings differ beyond file-backed secrets; no deployment was changed.")
+    _validate_running_context(candidate, backend)
+    sources = _registry_sources(registry)
+    manifest_path = registry_dir / "manifest.json"
+    if not _active_mounts_match(backend, registry, manifest_path):
+        raise CommandError("Registered TaskNotes mounts do not match the running backend; no deployment was changed.")
+    if not _active_manifest_matches(backend, sources):
+        raise CommandError("The active TaskNotes manifest or registered folders do not match; no deployment was changed.")
+    _wait_healthy(candidate)
+    adopted = dict(registry)
+    adopted["context"] = candidate
+    _atomic_json_if_changed(registry_dir / "registry.json", adopted)
+    _atomic_json_if_changed(registry_dir / "last-known-good.json", adopted)
+    print("Compose context adopted; the running backend and registered read-only folders remain unchanged.")
+
+
 def _add(args: argparse.Namespace, registry_dir: Path) -> None:
     existing = _registry_data(registry_dir)
     context, backend = _context(args, existing)
@@ -878,6 +998,7 @@ def _parser() -> argparse.ArgumentParser:
     commands.add_parser("list", help="List locally registered folders.")
     commands.add_parser("apply", help="Revalidate and apply the private generated configuration.")
     commands.add_parser("restore", help="Restore the last-known-good generated mount configuration.")
+    commands.add_parser("adopt-context", help="Adopt a verified Compose context without recreating the backend.")
     return parser
 
 
@@ -895,6 +1016,8 @@ def main() -> int:
             _add(args, registry_dir)
         elif args.command == "apply":
             _apply(registry_dir, args)
+        elif args.command == "adopt-context":
+            _adopt_context(args, registry_dir)
         elif args.command == "restore":
             _restore(registry_dir, args)
         else:

@@ -15,12 +15,6 @@ services:
         source: standalone_credentials
         target: /var/lib/cos-secrets
       - type: bind
-        source: ./secrets/standalone/google
-        target: /run/secrets
-        read_only: true
-        bind:
-          create_host_path: true
-      - type: bind
         source: ./secrets/standalone/issue-ca
         target: /run/issue-ca
         read_only: true
