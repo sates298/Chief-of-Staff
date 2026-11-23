@@ -5,6 +5,13 @@ export const copy = {
   eyebrow: "TWOJE CENTRUM DOWODZENIA",
   intro: "Wszystko, co ważne w Twoim dniu, w jednym miejscu.",
   navigation: "NAWIGACJA",
+  settings: {
+    title: "Ustawienia",
+    eyebrow: "KONFIGURACJA",
+    navigation: "Sekcje ustawień",
+    calendars: "Kalendarze",
+    tasks: "Zadania",
+  },
   theme: "WYGLĄD",
   light: "Jasny",
   dark: "Ciemny",

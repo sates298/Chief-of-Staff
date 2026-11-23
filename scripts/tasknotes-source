@@ -860,7 +860,7 @@ def _deploy(
         raise CommandError("Backend is healthy but the active manifest or read-only folder mounts are inaccessible or mismatched; use restore after inspection.")
     _atomic_json_if_changed(registry_dir / "last-known-good.json", registry)
     print("Backend is healthy; the generated manifest and selected read-only folders are accessible.")
-    print("This verifies host mounts only; TaskNotes source freshness/readiness appears per integration in Integracje.")
+    print("This verifies host mounts only; TaskNotes source freshness/readiness appears in Ustawienia → Zadania (/task-settings).")
 
 
 def _compose_without_secrets(context: dict[str, Any]) -> dict[str, Any]:

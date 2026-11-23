@@ -158,6 +158,40 @@ p {
   box-shadow: 0 1px 4px #00000012;
   color: var(--text);
 }
+
+.settings-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: fit-content;
+  max-width: 100%;
+  gap: 3px;
+  padding: 3px;
+  background: var(--soft);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  margin-bottom: 24px;
+}
+.settings-tabs a {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 12px;
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.settings-tabs a:hover:not([aria-current="page"]) {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.settings-tabs a[aria-current="page"] {
+  background: var(--surface);
+  box-shadow: 0 1px 4px #00000012;
+  color: var(--text);
+}
 .main {
   min-width: 0;
   flex: 1;
@@ -893,6 +927,30 @@ footer {
 }
 .integration-page > .page-heading {
   margin-bottom: 24px;
+}
+
+.settings-page {
+  max-width: 1000px;
+}
+.settings-page > .page-heading {
+  margin-bottom: 16px;
+}
+.settings-section-heading {
+  align-items: flex-start;
+}
+.settings-section-heading h2 {
+  margin: 0 0 6px;
+  font-size: 19px;
+  letter-spacing: -0.02em;
+}
+@media (max-width: 650px) {
+  .settings-tabs {
+    width: 100%;
+  }
+  .settings-tabs a {
+    padding: 8px 5px;
+    font-size: 11px;
+  }
 }
 .integration-card {
   padding: 22px;

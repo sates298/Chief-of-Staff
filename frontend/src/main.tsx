@@ -146,8 +146,11 @@ function useProjectColorSlots(
 }
 
 function App() {
-  const integrationsRoute = window.location.pathname === "/integrations";
-  const calendarSettingsRoute = window.location.pathname === "/calendar-settings";
+  const pathname = window.location.pathname;
+  const integrationsRoute = pathname === "/integrations";
+  const calendarSettingsRoute = pathname === "/calendar-settings";
+  const taskSettingsRoute = pathname === "/task-settings";
+  const settingsRoute = integrationsRoute || calendarSettingsRoute || taskSettingsRoute;
   const [demo, setDemo] = useState(
     () => new URLSearchParams(window.location.search).get("demo") === "1",
   );
@@ -216,7 +219,7 @@ function App() {
   }, [healthAttempt]);
 
   useEffect(() => {
-    if (demo || integrationsRoute || calendarSettingsRoute) return;
+    if (demo || settingsRoute) return;
     let active = true;
     let inFlight = false;
     let timer: number | undefined;
@@ -272,13 +275,13 @@ function App() {
       document.removeEventListener("visibilitychange", refreshOnReturn);
       controller?.abort();
     };
-  }, [demo, integrationsRoute, calendarSettingsRoute, briefAttempt]);
+  }, [demo, settingsRoute, briefAttempt]);
 
   useEffect(() => {
-    if (demo || integrationsRoute || calendarSettingsRoute) return;
+    if (demo || settingsRoute) return;
     const interval = window.setInterval(() => setBriefAttempt((value) => value + 1), 30_000);
     return () => window.clearInterval(interval);
-  }, [demo, integrationsRoute, calendarSettingsRoute]);
+  }, [demo, settingsRoute]);
 
   const brief = demo ? sample : apiBrief ?? emptyBrief;
   const request = demo || apiBrief !== null ? "ready" : briefRequest;
@@ -319,28 +322,20 @@ function App() {
         <div className="nav-label">{copy.navigation}</div>
         <nav aria-label={copy.navigation}>
           <a
-            className={`nav-link ${integrationsRoute || calendarSettingsRoute ? "" : "current"}`}
+            className={`nav-link ${!settingsRoute ? "current" : ""}`}
             href="/"
-            aria-current={!integrationsRoute && !calendarSettingsRoute ? "page" : undefined}
+            aria-current={!settingsRoute ? "page" : undefined}
           >
             <Icon name="grid" size={18} />
             <span>{copy.title}</span>
           </a>
           <a
-            className={`nav-link ${calendarSettingsRoute ? "current" : ""}`}
-            href="/calendar-settings"
-            aria-current={calendarSettingsRoute ? "page" : undefined}
-          >
-            <Icon name="calendar" size={18} />
-            <span>{copy.calendarSettings.title}</span>
-          </a>
-          <a
-            className={`nav-link ${integrationsRoute ? "current" : ""}`}
+            className={`nav-link ${settingsRoute ? "current" : ""}`}
             href="/integrations"
-            aria-current={integrationsRoute ? "page" : undefined}
+            aria-current={settingsRoute ? "page" : undefined}
           >
             <Icon name="target" size={18} />
-            <span>{copy.integrations.title}</span>
+            <span>{copy.settings.title}</span>
           </a>
         </nav>
         <div className="sidebar-bottom">
@@ -369,9 +364,9 @@ function App() {
       </aside>
       <main id="top" className="main">
         <header className="topbar">
-          <span>{integrationsRoute ? copy.integrations.title : calendarSettingsRoute ? copy.calendarSettings.title : `${copy.title}${brief.date ? ` · ${brief.date}` : ""}`}</span>
+          <span>{settingsRoute ? copy.settings.title : `${copy.title}${brief.date ? ` · ${brief.date}` : ""}`}</span>
           <div className="topbar-actions">
-            {!integrationsRoute && !calendarSettingsRoute && (
+            {!settingsRoute && (
               <button className="demo-toggle" type="button" onClick={toggleDemo}>
                 {demo ? copy.demo.back : copy.demo.show}
               </button>
@@ -385,22 +380,43 @@ function App() {
             </div>
           </div>
         </header>
-        {integrationsRoute ? (
+        {settingsRoute ? (
           <div className="content">
-            <div className="integration-page">
-              <div className="page-heading">
+            <div className="settings-page">
+              <div className="page-heading settings-heading">
                 <div>
-                  <div className="eyebrow">{copy.integrations.eyebrow}</div>
-                  <h1 id="integrations-title">{copy.integrations.title}</h1>
-                  <p>{copy.integrations.intro}</p>
+                  <div className="eyebrow">{copy.settings.eyebrow}</div>
+                  <h1>{copy.settings.title}</h1>
                 </div>
               </div>
-              <TaskNotesSettings />
-              <IntegrationsView />
+              <nav className="settings-tabs" aria-label={copy.settings.navigation}>
+                <a href="/integrations" aria-current={integrationsRoute ? "page" : undefined}>
+                  {copy.integrations.title}
+                </a>
+                <a href="/calendar-settings" aria-current={calendarSettingsRoute ? "page" : undefined}>
+                  {copy.settings.calendars}
+                </a>
+                <a href="/task-settings" aria-current={taskSettingsRoute ? "page" : undefined}>
+                  {copy.settings.tasks}
+                </a>
+              </nav>
+              {integrationsRoute ? (
+                <div className="integration-page">
+                  <div className="page-heading settings-section-heading">
+                    <div>
+                      <h2 id="integrations-title">{copy.integrations.title}</h2>
+                      <p>{copy.integrations.intro}</p>
+                    </div>
+                  </div>
+                  <IntegrationsView />
+                </div>
+              ) : calendarSettingsRoute ? (
+                <CalendarSettings onChanged={retryBrief} />
+              ) : (
+                <TaskNotesSettings />
+              )}
             </div>
           </div>
-        ) : calendarSettingsRoute ? (
-          <div className="content"><CalendarSettings onChanged={retryBrief} /></div>
         ) : (
           <div className="content">
           {demo && <div className="demo-banner" role="status">{copy.demo.banner}</div>}
