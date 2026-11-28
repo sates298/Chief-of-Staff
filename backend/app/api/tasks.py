@@ -1,16 +1,25 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from urllib.parse import parse_qs, unquote, urlsplit
 import uuid
+import json
+import re
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import ValidationError
 
 from app.daily_brief.models import TaskDetailItem, TaskDetailResponse
 from app.domain.issues import IssueProvenance, issue_link_is_safe
+from app.domain.task_workspace import TaskWorkspace, WorkWindow
+from app.api.local_security import (
+    csrf_valid, error_response, host_is_canonical, issue_browser_session,
+    origin_is_canonical, set_session_cookie, wrong_host_response, safe_headers,
+)
+from fastapi.responses import JSONResponse
 from app.persistence.sqlite import SQLiteStore
+from app.security.google_accounts import AuthorizationFailure
 
 router = APIRouter(prefix="/api/tasks", tags=["tasks"])
 
@@ -60,6 +69,98 @@ def _safe_issue_link(value: str | None, issue: IssueProvenance) -> str | None:
         )
         else None
     )
+
+@router.get("", response_model=TaskWorkspace)
+def task_workspace(request: Request, response: Response) -> TaskWorkspace | Response:
+    if not host_is_canonical(request):
+        return wrong_host_response(request)
+    origin = request.headers.get("origin")
+    if origin is not None and origin != request.app.state.config.public_origin:
+        return JSONResponse({"error": "origin_rejected"}, status_code=403, headers=safe_headers())
+    if request.headers.get("x-cos-request") != "tasks":
+        return JSONResponse({"error": "tasks_request_header_required"}, status_code=403, headers=safe_headers())
+    try:
+        result = request.app.state.store.read_task_workspace(
+            datetime.now(UTC), request.app.state.config.timezone,
+            issues_enabled=request.app.state.config.tasks_workspace_issues_enabled,
+        )
+    except (sqlite3.Error, OSError, ValueError, ValidationError):
+        raise HTTPException(
+            status_code=503, detail="Task storage is temporarily unavailable", headers=safe_headers()
+        ) from None
+    response.headers.update(safe_headers())
+    return result
+
+def _planning_guard(request: Request, *, mutation: bool = False) -> Response | None:
+    if not host_is_canonical(request):
+        return wrong_host_response(request)
+    origin = request.headers.get("origin")
+    if (mutation and not origin_is_canonical(request)) or (origin is not None and not origin_is_canonical(request)):
+        return error_response("origin_rejected", 403)
+    if request.headers.get("x-cos-request") != "tasks":
+        return error_response("tasks_request_header_required", 403)
+    if mutation and not csrf_valid(request, request.headers.get("x-csrf-token", "")):
+        return error_response("csrf_rejected", 403)
+    return None
+
+
+@router.get("/planning-session")
+def planning_session(request: Request):
+    error = _planning_guard(request)
+    if error is not None:
+        return error
+    try:
+        session_id, token, _ = issue_browser_session(request)
+    except AuthorizationFailure:
+        return error_response("session_unavailable", 503)
+    response = JSONResponse({"csrf_token": token}, headers=safe_headers())
+    set_session_cookie(response, request, session_id)
+    return response
+
+
+@router.put("/{task_id}/work-window")
+@router.delete("/{task_id}/work-window")
+async def update_work_window(task_id: str, request: Request):
+    error = _planning_guard(request, mutation=True)
+    if error is not None:
+        return error
+    try:
+        if str(uuid.UUID(task_id)) != task_id:
+            raise ValueError
+    except ValueError:
+        return error_response("task_not_found", 404)
+    window = None
+    if request.method == "PUT":
+        body = bytearray()
+        async for chunk in request.stream():
+            body.extend(chunk)
+            if len(body) > 1024:
+                return error_response("invalid_window", 400)
+        try:
+            data = json.loads(body)
+            if not isinstance(data, dict) or set(data) != {"start_date", "end_date"}:
+                raise ValueError
+            values = [data["start_date"], data["end_date"]]
+            if any(not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) for value in values):
+                raise ValueError
+            start, end = (date.fromisoformat(value) for value in values)
+            if end < start:
+                raise ValueError
+            window = WorkWindow(start_date=start, end_date=end)
+        except (ValueError, TypeError, UnicodeDecodeError):
+            return error_response("invalid_window", 400)
+    try:
+        request.app.state.store.write_task_work_window(
+            task_id, window, issues_enabled=request.app.state.config.tasks_workspace_issues_enabled
+        )
+    except LookupError:
+        return error_response("task_not_found", 404)
+    except PermissionError:
+        return error_response("task_terminal", 409)
+    except (sqlite3.Error, OSError, ValueError, ValidationError):
+        return error_response("task_storage_unavailable", 503)
+    return JSONResponse({"work_window": window.model_dump(mode="json") if window else None}, headers=safe_headers())
+
 
 @router.get("/{task_id}", response_model=TaskDetailResponse)
 def task_detail(task_id: str, request: Request, response: Response) -> TaskDetailResponse:

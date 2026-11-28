@@ -75,11 +75,12 @@ Completion target, not current acceptance: all accessible unfinished issues assi
 
 ## 8. Unified Tasks workspace — first post-Daily Brief milestone
 
-- [ ] Add a dedicated task view beyond today's dashboard, with filters for project, source, status and dates, including overdue, upcoming and unscheduled work.
-- [ ] Keep TaskNotes as an authoritative task provider for now; do not introduce native task storage merely to replace it.
+- [x] Implement a dedicated read-only task view with shared project, source, status and factual-date filters; independent verification remains pending.
+- [x] Keep TaskNotes authoritative; no native task storage is introduced.
 - [ ] Add Apple Reminders after verifying an access mechanism compatible with Docker; preserve source ownership of personal and recurring reminders.
-- [ ] Reuse the canonical GitHub/GitLab issue cache alongside TaskNotes only after the issue integration passes acceptance; integrate Jira separately after its own access, identity, workflow and project-mapping decisions.
-- [ ] Preserve source links, factual dates/status and per-source freshness or failures across the workspace.
+- [x] Implement opt-in reuse of eligible canonical GitHub/GitLab cache with synthetic fixtures; `COS_TASKS_WORKSPACE_ISSUES_ENABLED` defaults false. Enable it on a real installation only after every selected issue source passes the existing issue integration acceptance gates; synthetic opt-in neither authorizes live access nor starts acquisition. Jira remains a separate integration.
+- [x] Preserve source links, factual dates/status and per-source freshness or failures across the workspace; independent verification remains pending.
+- [ ] Local inclusive task work windows and visual guides are implemented for workspace use; independent acceptance remains pending. They do not change source facts or Daily Brief.
 
 Completion: outstanding commitments can be found across the selected task providers and filtered by project without opening each source application.
 

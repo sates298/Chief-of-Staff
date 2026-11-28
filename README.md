@@ -12,6 +12,13 @@ Use **Pokaż przykład** or append `?demo=1` to inspect illustrative tasks, cale
 
 Timeline entries preserve occurrence identity and provider status, show compact event and linked-block names/calendar names/times, and expose detail in a centered native dialog. All-day events display their inclusive date range without changing the canonical exclusive end. The single calendar overview tile uses `metrics.events` for main accepted/provisional commitments; context and optional events remain inspectable in the timeline rather than separate overview tiles. Incomplete or stale coverage is visibly partial, not an exact total.
 
+## Read-only Zadania workspace
+
+`/tasks` reads the local task cache through the protected, metadata-only `GET /api/tasks`; it does not fetch Daily Brief, start synchronization, or change source tasks. The shared date, status, project and source filters apply to the four-week factual-date grid and Kanban. The undated In progress count scopes only to project and source; incomplete coverage is labeled and unavailable data is not shown as zero. Task selection uses the existing persisted detail dialog. Filters persist locally across refreshes. TaskNotes keeps its own freshness and retention policy; GitHub/GitLab use selected eligible cached observations and remain subject to their separate live rollout gates.
+
+`COS_TASKS_WORKSPACE_ISSUES_ENABLED` defaults to `false` in both Compose configurations. Enable it on a real installation only after every selected issue source passes the existing issue integration acceptance gates; setting it does not start acquisition, authorize access, or change Daily Brief or task-detail visibility. Synthetic opt-in is for cache-path testing only and is not live-access approval.
+
+
 ## Run with Docker Compose
 
 ### Independent standalone installation
@@ -137,7 +144,7 @@ Health returns `{"status":"ok"}` for process reachability, independently of sour
 
 Keep its existing Compose project, persistent volumes, environment, Calendar flags, and exact override list. Do not replace it with the fresh project above or omit its Google, registered TaskNotes or issue-CA configuration. `down` preserves named volumes by default; never add `-v` unless deliberately deleting that installation's data.
 
-Supported backend settings are `COS_SQLITE_PATH`, `COS_TIMEZONE`, `COS_CREDENTIAL_DIRECTORY`, `COS_KEY_HANDOFF_PATH`, `COS_PUBLIC_ORIGIN`, `COS_TASKNOTES_RUNTIME`, `COS_TASKNOTES_MOUNT_MANIFEST`, `COS_CALENDAR_DATA_ENABLED`, `COS_CALENDAR_BACKUP_READY`, and `COS_ISSUE_CA_BUNDLE_DIRECTORY`. Unknown `COS_` settings fail fast. Calendar flags default false; backup readiness is an operator attestation, not an audit. The host registration helper uses Python 3 standard-library modules plus Docker Compose v2. `ISSUE_CA_BUNDLE_HOST_PATH` is Compose interpolation for `compose.issue-ca.yaml`, not a backend setting.
+Supported backend settings are `COS_SQLITE_PATH`, `COS_TIMEZONE`, `COS_CREDENTIAL_DIRECTORY`, `COS_KEY_HANDOFF_PATH`, `COS_PUBLIC_ORIGIN`, `COS_TASKNOTES_RUNTIME`, `COS_TASKNOTES_MOUNT_MANIFEST`, `COS_CALENDAR_DATA_ENABLED`, `COS_CALENDAR_BACKUP_READY`, `COS_TASKS_WORKSPACE_ISSUES_ENABLED`, and `COS_ISSUE_CA_BUNDLE_DIRECTORY`. Unknown `COS_` settings fail fast. Calendar flags default false; backup readiness is an operator attestation, not an audit. The host registration helper uses Python 3 standard-library modules plus Docker Compose v2. `ISSUE_CA_BUNDLE_HOST_PATH` is Compose interpolation for `compose.issue-ca.yaml`, not a backend setting.
 
 ## Local Google account authorization
 
@@ -270,7 +277,7 @@ These are least-privilege operator instructions and approved scope design, not e
 4. Discover and select one authoritative workflow for the repository, then map each provider value by ID to a CoS task status. GitHub uses a GitHub Project V2 single-select field. GitLab offers board lists or the native work-item status path. If no workflow is configured, eligible issues may be cached but none is Daily-Brief-ready; unmapped or ambiguous values never become In progress.
 5. Issue content is acquired only after repository selection. The intended cache includes every accessible unfinished issue in selected repositories that is unassigned or assigned to at least one explicitly connected human identity on that same provider instance. Assignment to that identity plus colleagues qualifies. GitHub pull requests and GitLab merge requests/incidents/other work-item types are excluded.
  
-Only issues with an authoritative mapping to **In progress** enter the existing Daily Brief **Today** group. Issue Todo/Backlog, even when dated or overdue, stays out of all brief groups and the TaskNotes grouping rules are unchanged. The task metric counts distinct Today task IDs before project filtering and must stay partial/unknown when assignment or workflow coverage is indeterminate. No separate Tasks workspace, personal planning, task mutation, calendar/mail acquisition, or AI behavior is included.
+Only issues with an authoritative mapping to **In progress** enter the existing Daily Brief **Today** group. Issue Todo/Backlog, even when dated or overdue, stays out of all brief groups and the TaskNotes grouping rules are unchanged. The task metric counts distinct Today task IDs before project filtering and must stay partial/unknown when assignment or workflow coverage is indeterminate. The separate read-only Tasks workspace includes eligible cached issues; personal planning, task mutation, and AI behavior are not included.
  
 Issue descriptions are intended to be stored as the current read-only cache without version history; comments, attachments, linked bodies/assets, source writes, and AI access are excluded. The brief remains metadata-only. Open a task detail from the UI to view the persisted description and validated HTTPS source navigation; `GET /api/tasks/{task_id}` reads SQLite and does not call the provider. `GET /api/daily-brief` likewise does not initiate synchronization.
  
@@ -300,6 +307,12 @@ Issue descriptions and issue configuration are stored in SQLite and therefore in
  
 Key backup/recovery is not implemented. Losing the Keychain key does not make SQLite backups able to restore encrypted provider tokens. The existing confirmed `reset-key` flow is destructive to credentials protected by that key, requires all affected connections to be set up again, and does not revoke GitHub/GitLab PATs upstream; do not use it as a routine recovery command. See the [credential decision](docs/DECISIONS.md#2026-11-07-credential-storage-and-google-account-scope-accepted-implemented-coordinator-verification-pending) and issue [credential lifecycle contract](docs/plans/ISSUE_INTEGRATIONS_PLAN.md#6-credentials-network-boundaries-and-local-management).
  
+
+## Task workspace day windows
+
+The Tasks workspace supports an inclusive, date-only personal work window stored locally in CoS. It never changes source deadlines, source plans, task status, Calendar or Daily Brief. The table shows saved windows as solid bars and an unsaved today-to-deadline guide for in-progress tasks as dashed; overlaps are informational. Terminal retained TaskNotes tasks may clear an old window only. Cached stale tasks remain editable while visible; issue tasks also require the existing workspace opt-in.
+
+Windows survive restart, incomplete sync and private backup/restore with retained task records. Physical cache deletion cascades to the window; restore does not bypass source reselect/reconnect gates. The planning session is `GET /api/tasks/planning-session`; `PUT` and `DELETE /api/tasks/{task_id}/work-window` require the task request marker, canonical Host and Origin, browser session cookie and CSRF token. Implementation is not independently accepted.
 
 ## Local development and checks
 
@@ -354,4 +367,4 @@ Start with [shared architecture and contracts](docs/plans/SHARED_CONTRACTS.md), 
 | [Daily Brief](docs/plans/DAILY_BRIEF_PLAN.md) | Implemented API/UI and shared storage foundation, then connected rollout and later analysis |
 | [GitHub/GitLab issues](docs/plans/ISSUE_INTEGRATIONS_PLAN.md) | R01–R14 accepted requirements; three P1 fixes and scoped synthetic/build/runtime checks pass; one backend board-selector error and broader acceptance gates remain; [latest evidence](docs/VERIFICATION.md#approved-p1-fixes-verification) |
 
-Selected roadmap: local single-user Docker with SQLite. TaskNotes is the first connected provider; its selected inbox, reference-only archive metadata, cache/details and brief projection have recorded evidence, with real iCloud/change timing and additional formats still open. The gated read-only Google Calendar slice is implemented without claimed live Calendar access. GitHub/GitLab's approved P1 fixes passed scoped checks before rebase; the board-selector discrepancy, actual grants/hosts/workflows, employer/client content permission and five-minute timing remain unaccepted. Only mapped In progress issues belong in Today. Gmail, the separate Tasks workspace, AI and the morning baseline remain deferred.
+Selected roadmap: local single-user Docker with SQLite. TaskNotes is the first connected provider; its selected inbox, reference-only archive metadata, cache/details and brief projection have recorded evidence, with real iCloud/change timing and additional formats still open. The gated read-only Google Calendar slice is implemented without claimed live Calendar access. GitHub/GitLab's approved P1 fixes passed scoped checks before rebase; the board-selector discrepancy, actual grants/hosts/workflows, employer/client content permission and five-minute timing remain unaccepted. Only mapped In progress issues belong in Today; the read-only Tasks workspace includes eligible cached issue stages separately. Gmail, AI and the morning baseline remain deferred.

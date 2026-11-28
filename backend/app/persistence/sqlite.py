@@ -62,6 +62,7 @@ from app.domain.emails import EmailAddress, EmailMessage
 from app.domain.projects import Project
 from app.domain.tasknotes import TaskNotesConfiguration, tasknotes_v1_mappings
 from app.domain.tasks import Task, TaskPriority, TaskProjectMapping, TaskStatus
+from app.domain.task_workspace import TaskWorkspace, WorkWindow, WorkspaceSource, WorkspaceTask
 
 ISSUE_FRESHNESS_SECONDS = 300
 
@@ -877,6 +878,13 @@ _MIGRATIONS: tuple[tuple[str, ...], ...] = (
             principal_id TEXT NOT NULL,
             retry_after_at TEXT NOT NULL,
             PRIMARY KEY (instance_id, principal_id)
+        )""",
+    ),
+    (
+        """CREATE TABLE task_work_windows (
+            task_id TEXT PRIMARY KEY REFERENCES task_records(id) ON DELETE CASCADE,
+            start_date TEXT NOT NULL,
+            end_date TEXT NOT NULL
         )""",
     ),
 )
@@ -3933,6 +3941,225 @@ class SQLiteStore:
                         ],
                     )
                 _upsert_states(connection, states)
+                connection.execute("COMMIT")
+            except Exception:
+                connection.execute("ROLLBACK")
+                raise
+
+    def _append_workspace_issues(
+        self, connection: sqlite3.Connection, snapshot_at: datetime,
+        tasks: list[WorkspaceTask], sources: list[WorkspaceSource], issues_enabled: bool,
+        task_id: str | None = None,
+    ) -> None:
+        if issues_enabled:
+            issue_rows = connection.execute(
+                """SELECT t.id, t.title, t.deadline_kind, t.deadline_value, t.planned_for,
+                          t.project_id, r.id AS workspace_repository_id,
+                          COALESCE(f.workflow_status, 'unknown') AS workspace_status
+                   FROM task_records t
+                   JOIN issue_facts f ON f.task_id = t.id AND f.instance_id = t.instance_id
+                   JOIN issue_repositories r ON r.id = f.repository_id AND r.instance_id = f.instance_id
+                   JOIN provider_instances p ON p.id = f.instance_id
+                   LEFT JOIN issue_workflow_mappings m
+                     ON m.repository_id = r.id AND m.external_value = f.workflow_value
+                   WHERE t.namespace = 'issues' AND f.source_state = 'open'
+                     AND f.assignees_known = 1
+                     AND COALESCE(m.task_status, f.workflow_status, 'unknown') NOT IN ('done', 'canceled')
+                     AND (NOT EXISTS (SELECT 1 FROM issue_assignees ia WHERE ia.task_id = f.task_id)
+                          OR EXISTS (
+                            SELECT 1 FROM issue_assignees ia
+                            JOIN issue_connections identity ON identity.identity_active = 1
+                            JOIN source_accounts principal ON principal.id = identity.account_id
+                            WHERE ia.task_id = f.task_id AND principal.instance_id = f.instance_id
+                              AND principal.external_identity = ia.external_id))
+                     AND EXISTS (
+                       SELECT 1 FROM issue_observations o
+                       JOIN issue_connection_repositories s
+                         ON s.connection_id = o.connection_id AND s.repository_id = o.repository_id
+                       JOIN issue_connections c ON c.id = o.connection_id
+                       JOIN source_accounts a ON a.id = c.account_id
+                       JOIN issue_repository_states st
+                         ON st.connection_id = o.connection_id AND st.repository_id = o.repository_id
+                       WHERE o.task_id = f.task_id AND o.repository_id = f.repository_id
+                         AND s.enabled = 1 AND c.identity_active = 1
+                         AND a.instance_id = f.instance_id AND p.verified_at IS NOT NULL
+                         AND o.selection_generation = s.generation
+                         AND o.repository_revision = r.configuration_revision
+                         AND st.repository_revision = r.configuration_revision)
+                     AND (? IS NULL OR t.id = ?)
+                   ORDER BY t.id""", (task_id, task_id)
+            ).fetchall()
+            for row in issue_rows:
+                tasks.append(WorkspaceTask(
+                    id=row["id"], title=row["title"], status=row["workspace_status"],
+                    deadline=_temporal_value(row["deadline_kind"], row["deadline_value"]),
+                    planned_for=_date(row["planned_for"]), project_id=row["project_id"],
+                    source_id=f"issue:{row['workspace_repository_id']}",
+                ))
+            if task_id is not None:
+                return
+            issue_states, _ = _issue_projection_state(connection, snapshot_at)
+            for row in connection.execute(
+                """SELECT DISTINCT r.id, r.path, p.provider, p.web_root
+                   FROM issue_connection_repositories s
+                   JOIN issue_connections c ON c.id = s.connection_id
+                   JOIN source_accounts a ON a.id = c.account_id
+                   JOIN provider_instances p ON p.id = a.instance_id
+                   JOIN issue_repositories r ON r.id = s.repository_id AND r.instance_id = p.id
+                   WHERE s.enabled = 1 AND c.identity_active = 1 AND p.verified_at IS NOT NULL
+                   ORDER BY r.id"""
+            ):
+                source_id = f"issue:{row['id']}"
+                current_states = [state for state in issue_states if state.scope == row["id"]]
+                unknown_workflow = connection.execute(
+                    """SELECT 1 FROM issue_facts f
+                       JOIN issue_observations o ON o.task_id = f.task_id AND o.repository_id = f.repository_id
+                       JOIN issue_connection_repositories s ON s.connection_id = o.connection_id
+                           AND s.repository_id = o.repository_id
+                       JOIN issue_connections c ON c.id = o.connection_id
+                       WHERE f.repository_id = ? AND f.source_state = 'open'
+                         AND f.workflow_status IS NULL AND s.enabled = 1 AND c.identity_active = 1
+                       LIMIT 1""", (row["id"],),
+                ).fetchone() is not None
+                sources.append(WorkspaceSource(
+                    id=source_id, label=f"{row['provider']} · {row['web_root']} · {row['path']}",
+                    states=current_states, availability=_availability(current_states),
+                    count_incomplete=unknown_workflow or any(task.source_id == source_id and task.status == TaskStatus.UNKNOWN for task in tasks),
+                ))
+
+    def read_task_workspace(
+        self, snapshot_at: datetime, timezone: str | None, *, issues_enabled: bool = False
+    ) -> TaskWorkspace:
+        connection = self._connect(create=False)
+        try:
+            connection.execute("BEGIN")
+            if connection.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+                raise sqlite3.DatabaseError("database schema is not current")
+            states = [
+                _task_state_freshness(_state(row), snapshot_at)
+                for row in connection.execute(
+                    "SELECT * FROM source_states WHERE capability = 'tasks' ORDER BY connection_id"
+                )
+            ]
+            sources: list[WorkspaceSource] = []
+            tasks: list[WorkspaceTask] = []
+            for row in connection.execute(
+                "SELECT integration_id, configuration_json, scope_id FROM tasknotes_sources ORDER BY integration_id"
+            ):
+                config = TaskNotesConfiguration.model_validate_json(row["configuration_json"])
+                if config.source_key is None:
+                    continue
+                source_id = f"tasknotes:{row['integration_id']}"
+                current_states = [
+                    state for state in states
+                    if state.account_id == config.source_key and state.scope == row["scope_id"]
+                    and (not config.enabled or state.phase != SourcePhase.DISABLED)
+                ]
+                source_tasks = [
+                    WorkspaceTask(
+                        id=item["id"], title=item["title"], status=item["status"],
+                        deadline=_temporal_value(item["deadline_kind"], item["deadline_value"]),
+                        planned_for=_date(item["planned_for"]),
+                        project_id=item["project_id"], source_id=source_id,
+                    )
+                    for item in connection.execute(
+                        """SELECT id, title, status, deadline_kind, deadline_value, planned_for, project_id
+                           FROM task_records WHERE account_id = ?
+                           AND instance_id IS NULL AND COALESCE(source_collection_ref, namespace) = ?
+                           ORDER BY id""",
+                        (config.source_key, row["scope_id"]),
+                    )
+                ] if current_states and config.enabled else []
+                tasks.extend(source_tasks)
+                sources.append(WorkspaceSource(
+                    id=source_id, label=config.display_name or f"TaskNotes · {row['integration_id']}",
+                    states=current_states,
+                    availability=(
+                        Availability.DISABLED if not config.enabled else
+                        _availability(current_states) if current_states else Availability.PENDING
+                    ),
+                    count_incomplete=any(task.status == TaskStatus.UNKNOWN for task in source_tasks),
+                ))
+            self._append_workspace_issues(connection, snapshot_at, tasks, sources, issues_enabled)
+            windows = {
+                row["task_id"]: WorkWindow(start_date=row["start_date"], end_date=row["end_date"])
+                for row in connection.execute("SELECT task_id, start_date, end_date FROM task_work_windows")
+            }
+            tasks = [task.model_copy(update={"work_window": windows.get(task.id)}) for task in tasks]
+            project_ids = sorted({task.project_id for task in tasks if task.project_id is not None})
+            projects = []
+            if project_ids:
+                placeholders = ",".join("?" for _ in project_ids)
+                projects = [Project(**dict(row)) for row in connection.execute(
+                    f"SELECT id, name, display_color FROM projects WHERE id IN ({placeholders}) ORDER BY id",
+                    project_ids,
+                )]
+            source_availability = [
+                source.availability for source in sources if source.availability != Availability.DISABLED
+            ]
+            if not sources:
+                availability = Availability.NOT_CONFIGURED
+            elif not source_availability:
+                availability = Availability.DISABLED
+            elif all(value == Availability.READY for value in source_availability):
+                availability = Availability.READY
+            elif any(value in (Availability.READY, Availability.PARTIAL) for value in source_availability):
+                availability = Availability.PARTIAL
+            elif any(value == Availability.UNAVAILABLE for value in source_availability):
+                availability = Availability.UNAVAILABLE
+            else:
+                availability = Availability.PENDING
+            connection.execute("COMMIT")
+            return TaskWorkspace(snapshot_at=snapshot_at, timezone=timezone, tasks=tasks,
+                                 projects=projects, sources=sources, availability=availability)
+        except (ValidationError, ValueError, TypeError, KeyError):
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise sqlite3.DatabaseError("stored task workspace data is invalid") from None
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
+    def write_task_work_window(
+        self, task_id: str, window: WorkWindow | None, *, issues_enabled: bool = False
+    ) -> None:
+        with closing(self._connect(create=False)) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                row = connection.execute(
+                    "SELECT account_id, instance_id, COALESCE(source_collection_ref, namespace) AS scope, status FROM task_records WHERE id = ?",
+                    (task_id,),
+                ).fetchone()
+                visible = False
+                if row is not None and row["instance_id"] is None:
+                    for source in connection.execute("SELECT configuration_json, scope_id FROM tasknotes_sources"):
+                        config = TaskNotesConfiguration.model_validate_json(source["configuration_json"])
+                        if config.enabled and config.source_key == row["account_id"] and source["scope_id"] == row["scope"]:
+                            visible = connection.execute(
+                                "SELECT 1 FROM source_states WHERE capability = 'tasks' AND account_id = ? AND scope = ? AND phase != 'disabled' LIMIT 1",
+                                (row["account_id"], row["scope"]),
+                            ).fetchone() is not None
+                            if visible:
+                                break
+                elif row is not None and issues_enabled:
+                    tasks: list[WorkspaceTask] = []
+                    self._append_workspace_issues(connection, datetime.now(UTC), tasks, [], True, task_id)
+                    visible = bool(tasks)
+                if not visible:
+                    raise LookupError("task_not_visible")
+                if window is not None and row["instance_id"] is None and row["status"] in ("done", "canceled"):
+                    raise PermissionError("task_terminal")
+                if window is None:
+                    connection.execute("DELETE FROM task_work_windows WHERE task_id = ?", (task_id,))
+                else:
+                    connection.execute(
+                        """INSERT INTO task_work_windows (task_id, start_date, end_date) VALUES (?, ?, ?)
+                           ON CONFLICT(task_id) DO UPDATE SET start_date = excluded.start_date, end_date = excluded.end_date""",
+                        (task_id, window.start_date.isoformat(), window.end_date.isoformat()),
+                    )
                 connection.execute("COMMIT")
             except Exception:
                 connection.execute("ROLLBACK")

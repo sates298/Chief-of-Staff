@@ -26,6 +26,8 @@ import { sample } from "./sample";
 import { IntegrationsView } from "./integrations";
 import { TaskNotesSettings } from "./tasknotes";
 import { allocateProjectColorSlots, projectHueForSlot } from "./project-colors";
+import { TasksWorkspace } from "./TasksWorkspace";
+import { tasksCopy } from "./tasksCopy";
 import type { ProjectColorSlots } from "./project-colors";
 import "./styles.css";
 
@@ -151,6 +153,11 @@ function App() {
   const calendarSettingsRoute = pathname === "/calendar-settings";
   const taskSettingsRoute = pathname === "/task-settings";
   const settingsRoute = integrationsRoute || calendarSettingsRoute || taskSettingsRoute;
+  const tasksRoute = pathname === "/tasks";
+  const briefRoute = !settingsRoute && !tasksRoute;
+  const [workspaceProjects, setWorkspaceProjects] = useState<Project[]>([]);
+  const [workspaceTimezone, setWorkspaceTimezone] = useState<string | null>(null);
+  const [workspaceRevision, setWorkspaceRevision] = useState(0);
   const [demo, setDemo] = useState(
     () => new URLSearchParams(window.location.search).get("demo") === "1",
   );
@@ -219,7 +226,7 @@ function App() {
   }, [healthAttempt]);
 
   useEffect(() => {
-    if (demo || settingsRoute) return;
+    if (demo || !briefRoute) return;
     let active = true;
     let inFlight = false;
     let timer: number | undefined;
@@ -275,13 +282,13 @@ function App() {
       document.removeEventListener("visibilitychange", refreshOnReturn);
       controller?.abort();
     };
-  }, [demo, settingsRoute, briefAttempt]);
+  }, [demo, briefRoute, briefAttempt]);
 
   useEffect(() => {
-    if (demo || settingsRoute) return;
+    if (demo || !briefRoute) return;
     const interval = window.setInterval(() => setBriefAttempt((value) => value + 1), 30_000);
     return () => window.clearInterval(interval);
-  }, [demo, settingsRoute]);
+  }, [demo, briefRoute]);
 
   const brief = demo ? sample : apiBrief ?? emptyBrief;
   const request = demo || apiBrief !== null ? "ready" : briefRequest;
@@ -322,12 +329,16 @@ function App() {
         <div className="nav-label">{copy.navigation}</div>
         <nav aria-label={copy.navigation}>
           <a
-            className={`nav-link ${!settingsRoute ? "current" : ""}`}
+            className={`nav-link ${briefRoute ? "current" : ""}`}
             href="/"
-            aria-current={!settingsRoute ? "page" : undefined}
+            aria-current={briefRoute ? "page" : undefined}
           >
             <Icon name="grid" size={18} />
             <span>{copy.title}</span>
+          </a>
+          <a className={`nav-link ${tasksRoute ? "current" : ""}`} href="/tasks" aria-current={tasksRoute ? "page" : undefined}>
+            <Icon name="target" size={18} />
+            <span>{tasksCopy.title}</span>
           </a>
           <a
             className={`nav-link ${settingsRoute ? "current" : ""}`}
@@ -364,9 +375,9 @@ function App() {
       </aside>
       <main id="top" className="main">
         <header className="topbar">
-          <span>{settingsRoute ? copy.settings.title : `${copy.title}${brief.date ? ` · ${brief.date}` : ""}`}</span>
+          <span>{tasksRoute ? tasksCopy.title : settingsRoute ? copy.settings.title : `${copy.title}${brief.date ? ` · ${brief.date}` : ""}`}</span>
           <div className="topbar-actions">
-            {!settingsRoute && (
+            {briefRoute && (
               <button className="demo-toggle" type="button" onClick={toggleDemo}>
                 {demo ? copy.demo.back : copy.demo.show}
               </button>
@@ -380,7 +391,11 @@ function App() {
             </div>
           </div>
         </header>
-        {settingsRoute ? (
+        {tasksRoute ? (
+          <TasksWorkspace onOpen={setActiveTaskId} onSnapshot={(projects, timezone) => {
+            setWorkspaceProjects(projects); setWorkspaceTimezone(timezone); setWorkspaceRevision((value) => value + 1);
+          }} />
+        ) : settingsRoute ? (
           <div className="content">
             <div className="settings-page">
               <div className="page-heading settings-heading">
@@ -552,13 +567,13 @@ function App() {
       </main>
       {activeTaskId !== null && (
         <TaskDetailDialog
-          key={`${demo ? "sample" : "api"}-${activeTaskId}`}
+          key={`${tasksRoute ? "tasks" : demo ? "sample" : "api"}-${activeTaskId}`}
           taskId={activeTaskId}
-          demo={demo}
-          demoTask={demoTask}
-          revision={briefRevision}
-          timezone={brief.timezone}
-          projects={brief.projects}
+          demo={tasksRoute ? false : demo}
+          demoTask={tasksRoute ? null : demoTask}
+          revision={tasksRoute ? workspaceRevision : briefRevision}
+          timezone={tasksRoute ? workspaceTimezone : brief.timezone}
+          projects={tasksRoute ? workspaceProjects : brief.projects}
           onClose={() => setActiveTaskId(null)}
         />
       )}

@@ -100,6 +100,7 @@ An account can support calendar and email adapters without duplicating account i
 - Unknown optional values remain null; unknown source states remain explicitly unknown. Malformed required values produce an identified normalization failure, not silent defaults or a fabricated entity.
 - Add a typed optional canonical field when a product feature needs its shared meaning; update validation, migrations, adapter mappings, and contract consumers together. Do not add speculative fields to every entity.
 - Keep provider-specific details inside adapters by default. Any retained extension metadata must be explicitly justified, namespaced, validated, and excluded from general API/log output. No arbitrary user-defined schema or mapping script engine.
+- The workspace-only CoS work window is an inclusive pair of dates, separate from canonical task facts and Daily Brief. It follows the cached task record through failed reads and backup/restore, and is deleted on physical cache purge. Visibility and issue opt-in still gate edits; retained terminal TaskNotes entries permit clearing only.
 
 ## 5. Shared source and read contracts
 

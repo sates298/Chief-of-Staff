@@ -138,6 +138,24 @@ class IntegrationAPITests(unittest.TestCase):
         cookie = headers["set-cookie"].split(";", 1)[0]
         return cookie, data["csrf_token"]
 
+    def test_task_planning_session_guards_and_strict_dates(self):
+        path = f"/api/tasks/{uuid.uuid4()}/work-window"
+        self.assertEqual(self.request("GET", "/api/tasks/planning-session", headers={"host": "evil", "x-cos-request": "tasks"})[0], 421)
+        self.assertEqual(self.request("GET", "/api/tasks/planning-session")[0], 403)
+        status, headers, body = self.request("GET", "/api/tasks/planning-session", headers={"x-cos-request": "tasks"})
+        self.assertEqual(status, 200)
+        cookie = headers["set-cookie"].split(";", 1)[0]
+        token = json.loads(body)["csrf_token"]
+        good = {"x-cos-request": "tasks", "origin": "http://127.0.0.1:8080", "cookie": cookie, "x-csrf-token": token}
+        self.assertEqual(self.request("PUT", path, headers={**good, "origin": "http://evil"}, body=b"{}")[0], 403)
+        self.assertEqual(self.request("PUT", path, headers={**good, "x-csrf-token": "wrong"}, body=b"{}")[0], 403)
+        self.assertEqual(self.request("PUT", path, headers={**good, "cookie": ""}, body=b"{}")[0], 403)
+        for start, end in [(1, "2026-01-01"), ("2026-01-01T00:00:00Z", "2026-01-01"), ("2026-02-30", "2026-03-01"), ("2026-03-01", "2026-02-28")]:
+            body = json.dumps({"start_date": start, "end_date": end}).encode()
+            self.assertEqual(self.request("PUT", path, headers=good, body=body)[0], 400)
+        self.assertEqual(self.request("PUT", path, headers=good, body=b"x" * 1025)[0], 400)
+        self.assertEqual(self.request("PUT", path, headers=good, body=b'{"start_date":"2026-01-01","end_date":"2026-01-01"}')[0], 404)
+
     def seed_calendar(self):
         now = datetime(2026, 11, 7, 9, tzinfo=UTC)
         account_id = str(uuid.uuid4())

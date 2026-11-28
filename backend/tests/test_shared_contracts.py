@@ -97,6 +97,10 @@ class SharedContractTests(unittest.TestCase):
             load_config({"COS_TIMEZONE": ""}).timezone, "Europe/Warsaw"
         )
         self.assertEqual(load_config({"COS_TIMEZONE": "UTC"}).timezone, "UTC")
+        self.assertFalse(load_config({}).tasks_workspace_issues_enabled)
+        self.assertTrue(load_config({"COS_TASKS_WORKSPACE_ISSUES_ENABLED": "true"}).tasks_workspace_issues_enabled)
+        with self.assertRaises(ValueError):
+            load_config({"COS_TASKS_WORKSPACE_ISSUES_ENABLED": "perhaps"})
         docker_config = load_config(
             {
                 "COS_TASKNOTES_RUNTIME": "docker",

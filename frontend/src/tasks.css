@@ -1,0 +1,29 @@
+.tasks-workspace { display: grid; gap: 18px; }
+.tasks-filters { display: flex; flex-wrap: wrap; gap: 12px; }
+.tasks-filters label { display: grid; gap: 5px; color: var(--muted); font-size: 13px; }
+.tasks-filters select, .tasks-filters input { min-width: 140px; max-width: 260px; padding: 8px; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 6px; }
+.tasks-section { min-width: 0; padding: 20px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; display: grid; gap: 14px; }
+.tasks-section h2 { font-size: 17px; }
+.tasks-section-heading, .tasks-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; justify-content: space-between; }
+.tasks-controls button { color: var(--text); background: var(--soft); border: 1px solid var(--border); border-radius: 6px; padding: 7px; }
+.tasks-grid-scroll { overflow-x: auto; max-width: 100%; }
+.tasks-grid { border-collapse: collapse; table-layout: fixed; min-width: 1300px; font-size: 12px; }
+.tasks-grid th, .tasks-grid td { border: 1px solid var(--border); text-align: center; width: 38px; height: 34px; }
+.tasks-grid th:first-child { width: 220px; text-align: left; padding: 6px; }
+.tasks-grid button { border: 0; background: none; color: var(--text); text-align: left; }
+.tasks-grid td { color: var(--accent); }
+.tasks-board { display: grid; grid-template-columns: repeat(6, minmax(160px, 1fr)); gap: 10px; overflow-x: auto; }
+.tasks-column { min-width: 160px; padding: 10px; background: var(--soft); border-radius: 8px; }
+.tasks-column h3 { margin: 0 0 10px; font-size: 14px; }
+.tasks-card { display: grid; gap: 6px; width: 100%; text-align: left; margin-bottom: 8px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); overflow-wrap: anywhere; }
+.tasks-card span { color: var(--muted); font-size: 12px; }
+.tasks-grid td { position: relative; }
+.tasks-bar { display: block; position: absolute; top: 13px; left: 0; right: 0; height: 8px; }
+.tasks-bar-saved { background: var(--accent); border: 1px solid var(--accent); }
+.tasks-bar-guide { border-top: 2px dashed var(--accent); }
+.tasks-marker { position: relative; z-index: 1; font-weight: bold; background: var(--surface); }
+.tasks-grid .tasks-overlap { background-image: repeating-linear-gradient(135deg, transparent 0 5px, var(--border) 5px 6px); }
+.tasks-card-detail { display: grid; gap: 6px; padding: 0; border: 0; background: none; color: inherit; text-align: left; }
+.tasks-workspace dialog { max-width: min(90vw, 480px); color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
+.tasks-workspace dialog form { display: grid; gap: 12px; }
+.tasks-workspace dialog label { display: grid; gap: 4px; }

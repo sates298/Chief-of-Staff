@@ -110,6 +110,8 @@ class BackupTests(unittest.TestCase):
 
     def test_backup_restore_preserves_private_task_body_and_marks_refresh_required(self) -> None:
         task_id, disabled_scope = self.seed_task()
+        with sqlite3.connect(self.database) as connection:
+            connection.execute("INSERT INTO task_work_windows VALUES (?, ?, ?)", (task_id, "2026-11-07", "2026-11-08"))
         backup_directory = self.root / "backups"
         backup = create_backup(self.database, backup_directory, now=NOW)
 
@@ -118,6 +120,8 @@ class BackupTests(unittest.TestCase):
         restored_path = self.root / "restored.sqlite3"
         restore_backup(backup, restored_path, confirmed=True, backend_stopped=True)
         restored = SQLiteStore(restored_path)
+        with sqlite3.connect(restored_path) as connection:
+            self.assertEqual(connection.execute("SELECT start_date, end_date FROM task_work_windows WHERE task_id = ?", (task_id,)).fetchone(), ("2026-11-07", "2026-11-08"))
         detail = restored.read_task_detail(task_id, NOW)
         assert detail is not None
         self.assertEqual(detail.description, "Synthetic description.")

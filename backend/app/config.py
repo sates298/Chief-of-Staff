@@ -19,6 +19,7 @@ _SUPPORTED_ENV = {
     "COS_TASKNOTES_MOUNT_MANIFEST",
     "COS_CALENDAR_DATA_ENABLED",
     "COS_CALENDAR_BACKUP_READY",
+    "COS_TASKS_WORKSPACE_ISSUES_ENABLED",
     "COS_ISSUE_CA_BUNDLE_DIRECTORY",
 }
 
@@ -38,6 +39,7 @@ class AppConfig(BaseModel):
     tasknotes_mount_manifest: Path | None = None
     calendar_data_enabled: bool = False
     calendar_backup_ready: bool = False
+    tasks_workspace_issues_enabled: bool = False
     issue_ca_bundle_directory: Path | None = None
 
     @field_validator("sqlite_path", mode="before")
@@ -148,5 +150,6 @@ def load_config(environ: Mapping[str, str] | None = None) -> AppConfig:
         tasknotes_mount_manifest=values.get("COS_TASKNOTES_MOUNT_MANIFEST"),
         calendar_data_enabled=_env_bool(values, "COS_CALENDAR_DATA_ENABLED"),
         calendar_backup_ready=_env_bool(values, "COS_CALENDAR_BACKUP_READY"),
+        tasks_workspace_issues_enabled=_env_bool(values, "COS_TASKS_WORKSPACE_ISSUES_ENABLED"),
         issue_ca_bundle_directory=values.get("COS_ISSUE_CA_BUNDLE_DIRECTORY"),
     )
