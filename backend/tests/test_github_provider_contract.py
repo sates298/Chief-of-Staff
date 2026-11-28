@@ -170,6 +170,7 @@ class GitHubProviderContractTests(unittest.TestCase):
             requests.Response,
         ],
         *,
+        issues_token: str = "synthetic-issues-token",
         projects_token: str | None = None,
     ) -> tuple[GitHubClient, HTTPBoundary]:
         boundary = HTTPBoundary(responder)
@@ -179,7 +180,7 @@ class GitHubProviderContractTests(unittest.TestCase):
         )
         session_patch.start()
         self.addCleanup(session_patch.stop)
-        client = GitHubClient(instance(), "synthetic-issues-token", projects_token=projects_token)
+        client = GitHubClient(instance(), issues_token, projects_token=projects_token)
         self.addCleanup(client.close)
         return client, boundary
 
@@ -791,7 +792,7 @@ class GitHubProviderContractTests(unittest.TestCase):
         self.assertFalse(result.facts[0].workflow_observed)
         self.assertIsNone(result.facts[0].workflow_value)
 
-    def test_issues_and_projects_credentials_require_separate_exact_scopes(self) -> None:
+    def test_fine_grained_issues_and_read_only_projects_credentials_still_work(self) -> None:
         def respond(method, url, params, json_body, headers):
             self.assertEqual(urlsplit(url).path, "/user")
             token = headers["Authorization"]
@@ -815,22 +816,72 @@ class GitHubProviderContractTests(unittest.TestCase):
         self.assertEqual(issue_principal.verified_permissions, ())
         self.assertEqual(project_principal.verified_permissions, ("read:project",))
 
-    def test_broader_credentials_are_rejected_at_their_own_identity_check(self) -> None:
+    def test_scoped_oauth_app_tokens_cannot_substitute_for_classic_pats(self) -> None:
         def respond(method, url, params, json_body, headers):
             token = headers["Authorization"]
-            scopes = "repo" if token == "Bearer synthetic-issues-token" else "read:project, repo"
+            scopes = "repo" if token == "Bearer gho_synthetic-issues-token" else "read:project, repo"
             return response(
                 {"node_id": "U_human", "login": "human", "type": "User"},
                 headers={"X-OAuth-Scopes": scopes},
             )
 
-        client, _ = self.make_client(respond, projects_token="synthetic-projects-token")
+        client, _ = self.make_client(
+            respond, issues_token="gho_synthetic-issues-token", projects_token="gho_synthetic-projects-token"
+        )
         self.assert_api_error(
             self,
-            "issues_credential_must_be_fine_grained",
+            "issues_credential_unsupported",
             client.verify_issues_identity,
         )
         self.assert_api_error(self, "project_permission_unverified", client.verify_projects_identity)
+
+    def test_classic_pat_with_repo_and_project_reads_private_issue_and_status(self) -> None:
+        token = "ghp_synthetic-classic"
+        page_info = {"hasNextPage": False, "endCursor": None}
+
+        def respond(method, url, params, json_body, headers):
+            self.assertEqual(headers["Authorization"], f"Bearer {token}")
+            match method, urlsplit(url).path:
+                case "GET", "/user":
+                    return response(
+                        {"node_id": "U_classic", "login": "human", "type": "User"},
+                        headers={"X-OAuth-Scopes": "project, repo, read:org"},
+                    )
+                case "GET", "/repos/acme/roadmap":
+                    return response({**raw_repository("R_repo", "acme/roadmap"), "private": True})
+                case "GET", "/repos/acme/roadmap/issues":
+                    return response([raw_issue("I_private", 7, assignees=[])])
+                case "POST", "/graphql":
+                    self.assertTrue(json_body["query"].startswith("query "))
+                    self.assertEqual(json_body["variables"]["projectId"], "P_selected")
+                    return graphql_response({"node": {
+                        "closed": False,
+                        "items": {"pageInfo": page_info, "nodes": [{
+                            "id": "ITEM_private",
+                            "isArchived": False,
+                            "content": {"__typename": "Issue", "id": "I_private", "number": 7, "repository": {"id": "R_repo"}},
+                            "fieldValues": {"pageInfo": page_info, "nodes": [
+                                {"optionId": "O_active", "field": {"id": "F_status"}},
+                            ]},
+                        }]},
+                    }})
+            raise AssertionError(f"Unexpected synthetic provider request: {method} {url}")
+
+        client, _ = self.make_client(respond, issues_token=token, projects_token=token)
+        self.assertEqual(client.verify_issues_identity().external_identity, "U_classic")
+        self.assertEqual(client.verify_projects_identity().external_identity, "U_classic")
+        result = client.read_repository(repository(workflow_external_id="P_selected|F_status"))
+
+        self.assertTrue(result.issues_complete)
+        self.assertTrue(result.workflow_complete)
+        self.assertEqual([(fact.external_id, fact.workflow_value) for fact in result.facts], [("I_private", "O_active")])
+
+    def test_classic_pat_without_repo_cannot_connect_as_issue_credential(self) -> None:
+        def respond(method, url, params, json_body, headers):
+            return response({"node_id": "U_classic", "login": "human", "type": "User"})
+
+        client, _ = self.make_client(respond, issues_token="ghp_synthetic-classic")
+        self.assert_api_error(self, "issues_credential_unsupported", client.verify_issues_identity)
 
     def test_invalid_and_bot_principals_are_rejected(self) -> None:
         def invalid_response(method, url, params, json_body, headers):

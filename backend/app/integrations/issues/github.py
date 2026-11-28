@@ -41,6 +41,8 @@ class GitHubClient:
             raise ValueError("GitHub client requires a GitHub.com instance")
         read_budget = budget or ProviderReadBudget.bounded()
         self.instance = instance
+        self._issues_is_classic_pat = issues_token.startswith("ghp_")
+        self._projects_is_classic_pat = bool(projects_token and projects_token.startswith("ghp_"))
         self.issues_http = ReadOnlyProviderHTTP(
             instance,
             f"Bearer {issues_token}",
@@ -68,12 +70,16 @@ class GitHubClient:
             self.projects_http.close()
 
     def verify_issues_identity(self) -> ProviderPrincipal:
-        return self._verify_identity(self.issues_http, require_project_scope=False)
+        return self._verify_identity(
+            self.issues_http, require_project_scope=False, classic_pat=self._issues_is_classic_pat
+        )
 
     def verify_projects_identity(self) -> ProviderPrincipal:
         if self.projects_http is None:
             raise ProviderAPIError("project_credential_required")
-        return self._verify_identity(self.projects_http, require_project_scope=True)
+        return self._verify_identity(
+            self.projects_http, require_project_scope=True, classic_pat=self._projects_is_classic_pat
+        )
 
     def discover_repositories(self) -> tuple[RepositoryCandidate, ...]:
         rows, _ = self._rest_pages(
@@ -215,7 +221,9 @@ class GitHubClient:
                 ),
             )
 
-    def _verify_identity(self, http: ReadOnlyProviderHTTP, *, require_project_scope: bool) -> ProviderPrincipal:
+    def _verify_identity(
+        self, http: ReadOnlyProviderHTTP, *, require_project_scope: bool, classic_pat: bool
+    ) -> ProviderPrincipal:
         page = http.get_json("user")
         user = page.data
         if not isinstance(user, dict):
@@ -232,11 +240,16 @@ class GitHubClient:
             or login.casefold().endswith("[bot]")
         ):
             raise ProviderAPIError("principal_unverified")
-        if require_project_scope and page.oauth_scopes != ("read:project",):
-            raise ProviderAPIError("project_permission_unverified")
-        if not require_project_scope and page.oauth_scopes:
-            raise ProviderAPIError("issues_credential_must_be_fine_grained")
-        return ProviderPrincipal(node_id, login, login, page.oauth_scopes)
+        scopes = page.oauth_scopes
+        classic_repo = classic_pat and "repo" in scopes
+        if require_project_scope:
+            if scopes != ("read:project",) and not (
+                classic_repo and ("read:project" in scopes or "project" in scopes)
+            ):
+                raise ProviderAPIError("project_permission_unverified")
+        elif not classic_repo and (classic_pat or scopes):
+            raise ProviderAPIError("issues_credential_unsupported")
+        return ProviderPrincipal(node_id, login, login, scopes)
 
     def _project_candidates(
         self, repository_path: str

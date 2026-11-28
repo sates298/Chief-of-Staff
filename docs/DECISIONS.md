@@ -127,3 +127,9 @@ The [implementation plan](plans/ISSUE_INTEGRATIONS_PLAN.md) separates accepted r
 The 2026-11-10 accepted GitHub.com/GitLab product and authorization-breadth decisions above remain unchanged. ISSUE-00–06 code is present in the current worktree as ASSEMBLED / UNVERIFIED; this is not evidence of provider authorization, source compatibility, content permission, working Project/board status, or live acquisition. GitLab `read_api` plus strict CoS repository selection, GitHub's optional `read:project` credential, manual PAT entry, employer/client content permission, and cross-grant limitations remain as recorded in the [issue plan](plans/ISSUE_INTEGRATIONS_PLAN.md).
  
 The revised execution policy is no intermediate verifier acceptance/fix loops. Exactly one final independent `@vision` pass will report failures without automatic repairs. Earlier failed and incomplete findings remain history and are not reclassified as passes. The coordinator will append the actual final result; this entry does not anticipate it.
+
+## 2026-11-25: Opt-in classic GitHub PATs (accepted)
+
+The user approved entry of a classic GitHub PAT with `repo` even though it may grant writes and access to more repositories than CoS imports. This supersedes the classic-scope prohibition in the November 10 decision for GitHub only. A repository-limited, read-only fine-grained PAT remains recommended. The same classic PAT can be supplied in the optional Projects field if it also grants `read:project` or `project`; the existing `read:project`-only alternative and same-human check remain.
+
+This is credential compatibility, not permission to mutate GitHub or access live work data. CoS still imports issue content only for selected repositories, uses read-only provider operations, and encrypts credentials outside SQLite. GitHub organization token policy and SSO, and permission to cache employer/client data, still apply.

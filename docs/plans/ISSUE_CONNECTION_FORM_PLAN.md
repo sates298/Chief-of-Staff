@@ -21,7 +21,7 @@ This was the first of two settings changes. The subsequent [provider-card split]
 | Provider | Default visible inputs | Advanced settings |
 | --- | --- | --- |
 | GitLab | Instance address, default `https://gitlab.com`; personal access token | Private-network permission, default off; optional preinstalled CA bundle filename; derived endpoints as read-only information |
-| GitHub | Fine-grained issue access token; fixed GitHub.com identity shown as text | Optional separate Projects token with existing scope/identity explanation; fixed endpoints as read-only information |
+| GitHub | Personal access token for issues; fixed GitHub.com identity shown as text | Optional Projects token with [current scope and identity requirements](../../README.md#credentials-and-scopes); fixed endpoints as read-only information |
 
 Keep the provider selector until the second plan replaces it with separate cards. The Connect button and provider-specific read-permission instructions stay visible. Use Polish UI strings from `frontend/src/copy.ts`, including “Ustawienia zaawansowane”. Explain that connecting an account does not select repositories or make a source Daily-Brief-ready.
 

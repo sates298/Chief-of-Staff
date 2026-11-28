@@ -804,3 +804,11 @@ No Apple Reminders permission prompt, EventKit data access or LaunchAgent regist
 The rebase preserves the `develop` work-window migration as schema 14 and appends Reminders as schema 15. All 24 focused Reminders, workspace and backup tests passed, including upgrade and restore of a populated schema-14 database with saved work windows and existing account data.
 
 Both Compose configurations validated and the disposable base stack built and reached healthy. Three synthetic reminders appeared in Zadania by default; only the due-today reminder entered Daily Brief. The workspace retained the floating date and omitted notes from the list response; opening task details showed the notes. The workspace rendered in both themes at 390 px without page overflow. No live Apple access or timing was tested.
+
+## GitHub classic PAT compatibility — 2026-11-25
+
+- All 18 GitHub provider contract tests passed. A synthetic classic PAT with `repo` and `project` read a private-repository issue and its mapped Project status through REST reads and a GraphQL query. Missing `repo` and scoped OAuth-app substitutes were rejected; the existing fine-grained and `read:project`-only paths passed.
+- An isolated running API with a synthetic GitHub boundary rejected a scoped OAuth-app credential (400), accepted the same classic PAT in both fields (201), and discovered a private repository (200). Status omitted token values; startup and API request logs contained no errors or credentials.
+- Frontend typecheck, production build, and source-free Compose config passed. Orca showed the Polish scope guidance and advanced Projects field without horizontal overflow at desktop light and 390-pixel dark widths; the browser console had no entries.
+
+No real credential, provider data, or existing CoS instance was accessed. Live organization policy, SSO and private Project access are not verified.
