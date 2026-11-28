@@ -77,7 +77,7 @@ Completion target, not current acceptance: all accessible unfinished issues assi
 
 - [x] Implement a dedicated read-only task view with shared project, source, status and factual-date filters; independent verification remains pending.
 - [x] Keep TaskNotes authoritative; no native task storage is introduced.
-- [ ] Add Apple Reminders after verifying an access mechanism compatible with Docker; preserve source ownership of personal and recurring reminders.
+- [x] Add Apple Reminders as a read-only provider for the shared task store and workspace. Live EventKit/TCC, source formats, recurrence and measured visibility still require explicit authorization and verification.
 - [x] Implement opt-in reuse of eligible canonical GitHub/GitLab cache with synthetic fixtures; `COS_TASKS_WORKSPACE_ISSUES_ENABLED` defaults false. Enable it on a real installation only after every selected issue source passes the existing issue integration acceptance gates; synthetic opt-in neither authorizes live access nor starts acquisition. Jira remains a separate integration.
 - [x] Preserve source links, factual dates/status and per-source freshness or failures across the workspace; independent verification remains pending.
 - [ ] Local inclusive task work windows and visual guides are implemented for workspace use; independent acceptance remains pending. They do not change source facts or Daily Brief.

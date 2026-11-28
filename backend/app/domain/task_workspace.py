@@ -2,9 +2,9 @@ from datetime import date, datetime
 
 from pydantic import AwareDatetime
 
-from app.domain.common import Availability, SourceState, StrictModel, TemporalValue
+from app.domain.common import Availability, SourceState, StrictModel
 from app.domain.projects import Project
-from app.domain.tasks import TaskStatus
+from app.domain.tasks import TaskDeadline, TaskStatus
 
 
 class WorkWindow(StrictModel):
@@ -16,7 +16,7 @@ class WorkspaceTask(StrictModel):
     id: str
     title: str
     status: TaskStatus
-    deadline: TemporalValue | None
+    deadline: TaskDeadline | None
     planned_for: date | None
     work_window: WorkWindow | None = None
     project_id: str | None

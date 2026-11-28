@@ -1,0 +1,46 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+base="$HOME/Library/Application Support/ChiefOfStaffReminders"
+app="$base/ChiefOfStaffReminders.app"
+agent="$HOME/Library/LaunchAgents/local.chiefofstaff.reminders.plist"
+case "${1:-}" in
+  install)
+    origin="${2:-http://127.0.0.1:8080}"
+    case "$origin" in http://127.0.0.1:*) ;; *) echo 'Use the canonical http://127.0.0.1:PORT origin.' >&2; exit 1;; esac
+    printf 'Paste the one-time Reminders token, then press Enter: ' >&2
+    IFS= read -r -s token
+    printf '\n' >&2
+    [ -n "$token" ] || exit 1
+    [ ! -L "$base" ] && [ ! -L "$base/token" ] && [ ! -L "$base/origin" ] && [ ! -e "$agent" ] || { echo 'Unsafe or already installed path.' >&2; exit 1; }
+    mkdir -p "$app/Contents/MacOS" "$HOME/Library/LaunchAgents"
+    chmod 700 "$base"
+    printf '%s' "$token" > "$base/token"
+    unset token
+    printf '%s' "$origin" > "$base/origin"
+    chmod 600 "$base/token" "$base/origin"
+    source_dir="$(cd "$(dirname "$0")" && pwd)"
+    xcrun swiftc "$source_dir/cos-reminders.swift" -o "$app/Contents/MacOS/ChiefOfStaffReminders"
+    /usr/libexec/PlistBuddy -c 'Add :CFBundleIdentifier string local.chiefofstaff.reminders' "$app/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c 'Add :CFBundleName string ChiefOfStaffReminders' "$app/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c 'Add :CFBundleExecutable string ChiefOfStaffReminders' "$app/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c 'Add :CFBundlePackageType string APPL' "$app/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c 'Add :NSRemindersFullAccessUsageDescription string Read selected reminders for your local Daily Brief.' "$app/Contents/Info.plist"
+    codesign --force --sign - "$app"
+    "$app/Contents/MacOS/ChiefOfStaffReminders" --consent
+    /usr/libexec/PlistBuddy -c 'Add :Label string local.chiefofstaff.reminders' "$agent"
+    /usr/libexec/PlistBuddy -c 'Add :ProgramArguments array' "$agent"
+    /usr/libexec/PlistBuddy -c "Add :ProgramArguments:0 string $app/Contents/MacOS/ChiefOfStaffReminders" "$agent"
+    /usr/libexec/PlistBuddy -c 'Add :StartInterval integer 60' "$agent"
+    /usr/libexec/PlistBuddy -c 'Add :RunAtLoad bool true' "$agent"
+    launchctl bootstrap "gui/$(id -u)" "$agent"
+    ;;
+  remove)
+    if [ -f "$agent" ] && [ ! -L "$agent" ]; then
+      launchctl bootout "gui/$(id -u)" "$agent" || true
+      rm "$agent"
+    fi
+    echo "Remove the private helper directory manually after reviewing it: $base" >&2
+    ;;
+  *) echo 'Usage: cos-reminders-setup install [http://127.0.0.1:PORT] | remove' >&2; exit 2 ;;
+esac

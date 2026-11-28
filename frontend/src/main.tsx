@@ -1132,6 +1132,14 @@ function TaskDetailDialog({
                     <dd>{detail.task.source.account_id}</dd>
                   </>
                 )}
+                {detail.task.source.namespace === "apple_reminders" && (
+                  <>
+                    <dt>{copy.reminders.source}</dt>
+                    <dd>{copy.reminders.title}</dd>
+                    <dt>{copy.reminders.list}</dt>
+                    <dd>{detail.reminders_list_name ?? "—"}</dd>
+                  </>
+                )}
                 {detail.issue && (
                   <>
                     <dt>{copy.taskDetails.provider}</dt>
@@ -1238,12 +1246,14 @@ function formatTaskInstant(value: string, timezone: string | null): string {
 }
 
 function formatTaskTemporal(
-  value: { kind: "date"; value: string } | { kind: "instant"; value: string },
+  value: { kind: "date" | "instant" | "floating"; value: string },
   timezone: string | null,
 ): string {
   return value.kind === "date"
     ? formatTaskDate(value.value, timezone)
-    : formatTaskInstant(value.value, timezone);
+    : value.kind === "floating"
+      ? `${formatTaskDate(value.value.slice(0, 10), timezone)}, ${value.value.slice(11, 16)}`
+      : formatTaskInstant(value.value, timezone);
 }
 
 createRoot(document.getElementById("root")!).render(<App />);

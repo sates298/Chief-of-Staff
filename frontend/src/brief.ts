@@ -33,6 +33,7 @@ type SourceRef = {
 type TemporalValue =
   | { kind: "date"; value: string }
   | { kind: "instant"; value: string };
+type TaskTemporalValue = TemporalValue | { kind: "floating"; value: string };
 type CoverageWindow = { start: TemporalValue; end: TemporalValue };
 type SourceState = {
   connection_id: string;
@@ -79,7 +80,7 @@ type TaskItem = {
   source_status: string | null;
   blocked: boolean;
   priority: "low" | "normal" | "high" | null;
-  deadline: TemporalValue | null;
+  deadline: TaskTemporalValue | null;
   planned_for: string | null;
   opportunity_for: string | null;
   project_id: string | null;
@@ -118,6 +119,7 @@ export type TaskDetailResponse = {
   source_states: SourceState[];
   stale: boolean;
   issue: IssueProvenance | null;
+  reminders_list_name: string | null;
 };
 type TaskSectionData = {
   today: TaskItem[];
@@ -482,6 +484,13 @@ function parseTemporal(value: unknown, path: string): TemporalValue {
     : { kind, value: instant(row.value, `${path}.value`) };
 }
 
+function parseTaskTemporal(value: unknown, path: string): TaskTemporalValue {
+  const row = object(value, path);
+  if (row.kind !== "floating") return parseTemporal(value, path);
+  if (typeof row.value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(row.value) || Number.isNaN(Date.parse(`${row.value}Z`))) throw new Error(`${path}.value is invalid`);
+  return { kind: "floating", value: row.value };
+}
+
 function parseCoverage(value: unknown, path: string): CoverageWindow | null {
   if (value === null) return null;
   const row = object(value, path);
@@ -592,7 +601,7 @@ function parseTask(value: unknown, path: string): TaskItem {
     priority: row.priority === null
       ? null
       : oneOf(row.priority, ["low", "normal", "high"] as const, `${path}.priority`),
-    deadline: row.deadline === null ? null : parseTemporal(row.deadline, `${path}.deadline`),
+    deadline: row.deadline === null ? null : parseTaskTemporal(row.deadline, `${path}.deadline`),
     planned_for: nullableDate(row.planned_for, `${path}.planned_for`),
     opportunity_for: nullableDate(row.opportunity_for, `${path}.opportunity_for`),
     project_id: nullableText(row.project_id, `${path}.project_id`),
@@ -698,6 +707,7 @@ export function parseTaskDetailResponse(value: unknown): TaskDetailResponse {
     source_states: sourceStates,
     stale: boolean(row.stale, "task detail.stale"),
     issue,
+    reminders_list_name: nullableString(row.reminders_list_name, "task detail.reminders_list_name"),
   };
 }
 
@@ -1068,13 +1078,15 @@ function displayText(value: string | null, fallback: string): string {
 }
 
 function temporalBadge(
-  value: TemporalValue,
+  value: TaskTemporalValue,
   timezone: string | null,
   kind: Extract<Badge["kind"], "deadline" | "planned" | "opportunity">,
 ): Badge {
   const label = value.kind === "date"
     ? formattedDate(value.value)
-    : formattedInstant(value.value, timezone);
+    : value.kind === "floating"
+      ? `${formattedDate(value.value.slice(0, 10))}, ${value.value.slice(11, 16)}`
+      : formattedInstant(value.value, timezone);
   return { kind, label: `${copy.badgePrefix[kind]}: ${label}` };
 }
 

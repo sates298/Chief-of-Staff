@@ -785,3 +785,22 @@ Coordinator verification:
 - After restore, HTTP health returned 200 with `{"status":"ok"}`; protected integration status returned 200 with `client_configured=true`, no accounts and a locked credential vault. Startup logs showed normal application startup without errors.
 
 The supervised smaller-model worker owned helper implementation and regression coverage; the coordinator inspected the specification, ran checks, exercised the real CLI and updated deployment documentation. Disposable containers, network, volumes and synthetic fixtures were removed. No existing installation, real source folder, credential, Keychain item or provider account was changed. No provider authorization or content acquisition occurred. No application UI changed, so browser/layout checks were not repeated. Known unrelated backend failures were not rerun; full application suites, image rebuilds and remote CI remain outside this scoped verification.
+
+## Apple Reminders — synthetic acceptance, 2026-11-28
+
+Terra 6.1 Codex implemented the read-only provider; the coordinator verified the shipped API and UI independently with synthetic data. No existing installation or provider account was used.
+
+- **55 backend tests passed** across Reminders, Daily Brief, task models, SQLite, backup and integrations API. Coverage includes populated-schema migration, restore purge, list isolation, stale and complete-empty results, and rejection of superseded uploads.
+- Frontend typecheck, production image build and both project-color tests passed. Base and standalone Compose configurations validated. The disposable base stack reached healthy and returned source-free status before pairing. The macOS helper compiled with `xcrun swiftc`; `bash -n` passed for the setup script.
+- The browser paired a synthetic helper and selected one of two lists. HTTP rejected an unselected upload and accepted a selected snapshot above the default nginx body limit. The Brief showed only the due-today and day +7 fixtures in their respective groups; the Today count was 1. The real task dialog showed list provenance and rendered the own notes as literal text; the Brief response omitted notes.
+- An incomplete acquisition left the task and its notes visible as stale. Deselecting the list removed the Brief row, cleared the notes from an already-open dialog on refresh, and rejected the late upload. Disconnect revoked the helper token. The Polish card rendered in both themes at 390 px without horizontal overflow. Browser console and service logs had no unexpected runtime errors; no synthetic token, notes, list names or titles appeared in inspected logs.
+
+Non-blocking UI finding: the detail dialog accurately marks the data stale, but the shared read-error detail refers to a file or directory even for an Apple Reminders read failure.
+
+No Apple Reminders permission prompt, EventKit data access or LaunchAgent registration was performed. The live gates for macOS consent and LaunchAgent execution, source identity and date/recurrence behavior, and the end-to-end five-minute target remain open. Full backend suites and remote CI were not run; unrelated provider acceptance gaps are unchanged.
+
+### Rebase onto Tasks workspace
+
+The rebase preserves the `develop` work-window migration as schema 14 and appends Reminders as schema 15. All 24 focused Reminders, workspace and backup tests passed, including upgrade and restore of a populated schema-14 database with saved work windows and existing account data.
+
+Both Compose configurations validated and the disposable base stack built and reached healthy. Three synthetic reminders appeared in Zadania by default; only the due-today reminder entered Daily Brief. The workspace retained the floating date and omitted notes from the list response; opening task details showed the notes. The workspace rendered in both themes at 390 px without page overflow. No live Apple access or timing was tested.

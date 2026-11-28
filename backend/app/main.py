@@ -14,6 +14,7 @@ from app.api.daily_brief import router as daily_brief_router
 from app.api.integrations import router as integrations_router
 from app.api.health import router as health_router
 from app.api.tasks import router as tasks_router
+from app.api.reminders import router as reminders_router
 from app.config import AppConfig, load_config
 from app.integrations.google_auth import GoogleOAuthClient
 from app.integrations.google_calendar.adapter import GoogleCalendarProvider
@@ -97,6 +98,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     application.include_router(tasks_router)
     application.include_router(integrations_router)
     application.include_router(issues_router)
+    application.include_router(reminders_router)
     return application
 
 

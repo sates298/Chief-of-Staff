@@ -8,7 +8,7 @@ from pydantic import field_validator, model_validator
 from app.domain.common import StrictModel, _nonblank
 
 
-Provider = Literal["google", "tasknotes", "github", "gitlab"]
+Provider = Literal["google", "tasknotes", "github", "gitlab", "apple_reminders"]
 AuthorizationStatus = Literal[
     "staging",
     "connected",
@@ -41,8 +41,8 @@ class SourceAccount(StrictModel):
     def validate_provider_instance(self) -> SourceAccount:
         if self.provider in ("github", "gitlab") and self.instance_id is None:
             raise ValueError("issue accounts require a verified provider instance")
-        if self.provider in ("google", "tasknotes") and self.instance_id is not None:
-            raise ValueError("Google and TaskNotes accounts are not instance-scoped")
+        if self.provider in ("google", "tasknotes", "apple_reminders") and self.instance_id is not None:
+            raise ValueError("local and Google accounts are not instance-scoped")
         return self
 
     @field_validator("created_at")

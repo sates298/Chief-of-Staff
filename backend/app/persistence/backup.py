@@ -13,7 +13,9 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from app.persistence.sqlite import (
+    APPLE_REMINDERS_SCHEMA_VERSION,
     SCHEMA_VERSION,
+    TASK_WORK_WINDOWS_SCHEMA_VERSION,
     TASKNOTES_MULTI_SOURCE_SCHEMA_VERSION,
     TASKNOTES_SINGLETON_SCHEMA_VERSION,
     SQLiteStore,
@@ -52,6 +54,9 @@ _REQUIRED_TABLES = {
     "issue_observations",
     "issue_credential_cleanup",
     "issue_api_budgets",
+    "task_work_windows",
+    "reminders_pairing",
+    "reminders_lists",
 }
 
 
@@ -150,6 +155,10 @@ def _validate_database(
             required.discard("issue_credential_cleanup")
         if version < 13:
             required.discard("issue_api_budgets")
+        if version < TASK_WORK_WINDOWS_SCHEMA_VERSION:
+            required.discard("task_work_windows")
+        if version < APPLE_REMINDERS_SCHEMA_VERSION:
+            required.difference_update({"reminders_pairing", "reminders_lists"})
     if not required.issubset(tables):
         raise ValueError("database is not a Chief of Staff application database")
 
@@ -304,6 +313,16 @@ def restore_backup(
                 destination.row_factory = sqlite3.Row
                 destination.execute("PRAGMA foreign_keys = ON")
                 destination.execute("BEGIN IMMEDIATE")
+                destination.execute(
+                    "DELETE FROM task_records WHERE namespace = 'apple_reminders' "
+                    "AND account_id IN (SELECT id FROM source_accounts WHERE provider = 'apple_reminders')"
+                )
+                destination.execute(
+                    "DELETE FROM source_states WHERE connection_id = 'apple_reminders' AND capability = 'tasks'"
+                )
+                destination.execute("DELETE FROM reminders_lists")
+                destination.execute("DELETE FROM reminders_pairing")
+                destination.execute("DELETE FROM source_accounts WHERE provider = 'apple_reminders'")
                 destination.execute(
                     """UPDATE source_states
                        SET phase=CASE WHEN phase='disabled' THEN 'disabled' ELSE 'pending' END,

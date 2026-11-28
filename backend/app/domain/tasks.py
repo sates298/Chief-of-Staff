@@ -1,16 +1,26 @@
 from datetime import date
 from enum import Enum
 from pathlib import PurePosixPath
+from typing import Annotated, Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AwareDatetime, NaiveDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.domain.common import (
     StrictModel,
     SourceRef,
-    TemporalValue,
+    DateValue,
+    InstantValue,
     entity_id,
     validate_date_only,
 )
+
+
+class FloatingDeadline(StrictModel):
+    kind: Literal["floating"] = "floating"
+    value: NaiveDatetime
+
+
+TaskDeadline = Annotated[DateValue | InstantValue | FloatingDeadline, Field(discriminator="kind")]
 
 
 class TaskStatus(str, Enum):
@@ -40,7 +50,8 @@ class Task(BaseModel):
     blocked: bool = False
     priority: TaskPriority | None = None
     source_priority: str | None = None
-    deadline: TemporalValue | None = None
+    deadline: TaskDeadline | None = None
+    deadline_source_timezone: str | None = Field(default=None, max_length=128)
     planned_for: date | None = None
     opportunity_for: date | None = None
     project_id: str | None = None

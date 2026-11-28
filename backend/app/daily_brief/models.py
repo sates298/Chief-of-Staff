@@ -17,7 +17,7 @@ from app.domain.common import Availability, SourceRef, SourceState, StrictModel,
 from app.domain.emails import EmailAddress
 from app.domain.issues import IssueProvenance
 from app.domain.projects import Project
-from app.domain.tasks import TaskPriority, TaskStatus
+from app.domain.tasks import TaskDeadline, TaskPriority, TaskStatus
 
 
 class ReasonCode(str, Enum):
@@ -58,7 +58,8 @@ class TaskItem(StrictModel):
     source_status: str | None = None
     blocked: bool
     priority: TaskPriority | None = None
-    deadline: TemporalValue | None = None
+    deadline: TaskDeadline | None = None
+    deadline_source_timezone: str | None = None
     planned_for: date | None = None
     opportunity_for: date | None = None
     project_id: str | None = None
@@ -80,6 +81,7 @@ class TaskDetailResponse(StrictModel):
     source_states: list[SourceState]
     stale: bool
     issue: IssueProvenance | None = None
+    reminders_list_name: str | None = None
 
 class TaskSectionData(StrictModel):
     today: list[TaskItem]

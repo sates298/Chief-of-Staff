@@ -5,7 +5,7 @@ import "./tasks.css";
 
 type Stage = keyof typeof c.stages;
 type Availability = "not_configured" | "disabled" | "pending" | "ready" | "partial" | "unavailable";
-type Task = { id: string; title: string; status: Stage; deadline: { kind: "date" | "instant"; value: string } | null; planned_for: string | null; work_window?: { start_date: string; end_date: string } | null; project_id: string | null; source_id: string };
+type Task = { id: string; title: string; status: Stage; deadline: { kind: "date" | "instant" | "floating"; value: string } | null; planned_for: string | null; work_window?: { start_date: string; end_date: string } | null; project_id: string | null; source_id: string };
 type Source = { id: string; label: string; availability: Availability; count_incomplete: boolean };
 type Snapshot = { snapshot_at: string; timezone: string | null; tasks: Task[]; projects: Project[]; sources: Source[]; availability: Availability };
 type Filters = { date: string; status: string; project: string; source: string; from: string; to: string };
@@ -35,7 +35,8 @@ function startOfWeek(day: string): string {
   return shift(day, -((weekday + 6) % 7));
 }
 function taskDates(task: Task, timezone: string): { deadline: string | null; planned: string | null } {
-  return { deadline: task.deadline ? task.deadline.kind === "date" ? task.deadline.value : localDay(task.deadline.value, timezone) : null, planned: task.planned_for };
+  const deadline = task.deadline;
+  return { deadline: deadline ? deadline.kind === "instant" ? localDay(deadline.value, timezone) : deadline.value.slice(0, 10) : null, planned: task.planned_for };
 }
 function taskRange(task: Task, timezone: string, today: string): { start: string; end: string; kind: "saved" | "guide" } | null {
   if (task.work_window) return { start: task.work_window.start_date, end: task.work_window.end_date, kind: "saved" };
@@ -55,7 +56,7 @@ function parseSnapshot(value: unknown): Snapshot {
   }
   for (const project of snapshot.projects) if (typeof project.id !== "string" || typeof project.name !== "string") throw new Error("Invalid project");
   for (const task of snapshot.tasks) {
-    if (typeof task.id !== "string" || typeof task.title !== "string" || !stages.includes(task.status) || typeof task.source_id !== "string" || (task.deadline !== null && (!task.deadline || !["date", "instant"].includes(task.deadline.kind) || typeof task.deadline.value !== "string"))) throw new Error("Invalid task");
+    if (typeof task.id !== "string" || typeof task.title !== "string" || !stages.includes(task.status) || typeof task.source_id !== "string" || (task.deadline !== null && (!task.deadline || !["date", "instant", "floating"].includes(task.deadline.kind) || typeof task.deadline.value !== "string"))) throw new Error("Invalid task");
   }
   for (const source of snapshot.sources) if (typeof source.id !== "string" || typeof source.label !== "string" || !availabilities.includes(source.availability) || typeof source.count_incomplete !== "boolean") throw new Error("Invalid source");
   return snapshot;

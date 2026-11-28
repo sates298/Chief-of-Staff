@@ -155,6 +155,7 @@ def _task_item(task: Task) -> TaskItem:
         blocked=task.blocked,
         priority=task.priority,
         deadline=task.deadline,
+        deadline_source_timezone=task.deadline_source_timezone,
         planned_for=task.planned_for,
         opportunity_for=task.opportunity_for,
         project_id=task.project_id,
@@ -177,6 +178,9 @@ def _deadline_local(
         return None, -1
     if task.deadline.kind == "date":
         return task.deadline.value, -1
+    if task.deadline.kind == "floating":
+        value = task.deadline.value
+        return value.date(), value.hour * 3600 + value.minute * 60 + value.second
     instant = task.deadline.value.astimezone(
         ZoneInfo(timezone) if timezone is not None else UTC
     )
@@ -203,6 +207,13 @@ def _task_groups(
             pending_rules.append(task)
             continue
         deadline_day, _ = _deadline_local(task, timezone)
+        if task.source.namespace == "apple_reminders":
+            if deadline_day is not None and local_day is not None:
+                if deadline_day <= local_day:
+                    today.append(task)
+                elif horizon is not None and deadline_day <= horizon:
+                    future.append(task)
+            continue
         if task.status == TaskStatus.IN_PROGRESS:
             today.append(task)
         elif local_day is None and task.deadline is not None:

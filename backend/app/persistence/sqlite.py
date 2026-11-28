@@ -61,7 +61,7 @@ from app.domain.common import (
 from app.domain.emails import EmailAddress, EmailMessage
 from app.domain.projects import Project
 from app.domain.tasknotes import TaskNotesConfiguration, tasknotes_v1_mappings
-from app.domain.tasks import Task, TaskPriority, TaskProjectMapping, TaskStatus
+from app.domain.tasks import FloatingDeadline, Task, TaskDeadline, TaskPriority, TaskProjectMapping, TaskStatus
 from app.domain.task_workspace import TaskWorkspace, WorkWindow, WorkspaceSource, WorkspaceTask
 
 ISSUE_FRESHNESS_SECONDS = 300
@@ -887,10 +887,52 @@ _MIGRATIONS: tuple[tuple[str, ...], ...] = (
             end_date TEXT NOT NULL
         )""",
     ),
+    (
+        """CREATE TABLE source_accounts_reminders (
+            id TEXT PRIMARY KEY,
+            provider TEXT NOT NULL CHECK (provider IN ('google', 'tasknotes', 'github', 'gitlab', 'apple_reminders')),
+            external_identity TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            instance_id TEXT REFERENCES provider_instances(id),
+            CHECK (
+                (provider IN ('google', 'tasknotes', 'apple_reminders') AND instance_id IS NULL)
+                OR (provider IN ('github', 'gitlab') AND instance_id IS NOT NULL)
+            )
+        )""",
+        """INSERT INTO source_accounts_reminders
+           SELECT id, provider, external_identity, display_name, created_at, instance_id
+           FROM source_accounts""",
+        "DROP TABLE source_accounts",
+        "ALTER TABLE source_accounts_reminders RENAME TO source_accounts",
+        """CREATE UNIQUE INDEX source_accounts_global_identity
+           ON source_accounts (provider, external_identity) WHERE instance_id IS NULL""",
+        """CREATE UNIQUE INDEX source_accounts_instance_identity
+           ON source_accounts (provider, instance_id, external_identity)
+           WHERE instance_id IS NOT NULL""",
+        "ALTER TABLE task_records ADD COLUMN deadline_floating TEXT",
+        "ALTER TABLE task_records ADD COLUMN deadline_source_timezone TEXT",
+        """CREATE TABLE reminders_pairing (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            account_id TEXT NOT NULL REFERENCES source_accounts(id),
+            token_digest TEXT NOT NULL,
+            generation INTEGER NOT NULL CHECK (generation > 0)
+        )""",
+        """CREATE TABLE reminders_lists (
+            list_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            discovered_at TEXT NOT NULL,
+            selected INTEGER NOT NULL DEFAULT 0 CHECK (selected IN (0, 1)),
+            generation INTEGER NOT NULL CHECK (generation > 0),
+            last_order INTEGER NOT NULL DEFAULT 0 CHECK (last_order >= 0)
+        )""",
+    ),
 )
 
 TASKNOTES_SINGLETON_SCHEMA_VERSION = 4
 TASKNOTES_MULTI_SOURCE_SCHEMA_VERSION = 5
+TASK_WORK_WINDOWS_SCHEMA_VERSION = 14
+APPLE_REMINDERS_SCHEMA_VERSION = 15
 SCHEMA_VERSION = len(_MIGRATIONS)
 
 
@@ -921,6 +963,7 @@ class TaskDetailSnapshot:
     source_states: tuple[SourceState, ...]
     stale: bool
     issue: IssueProvenance | None = None
+    reminders_list_name: str | None = None
 
 
 
@@ -1168,7 +1211,15 @@ def _state(row: sqlite3.Row) -> SourceState:
 def _task_state_freshness(
     state: SourceState, snapshot_at: datetime, provider: str | None = None
 ) -> SourceState:
-    freshness = ISSUE_FRESHNESS_SECONDS if provider in ("github", "gitlab") else TASK_FRESHNESS_SECONDS
+    freshness = ISSUE_FRESHNESS_SECONDS if provider in ("github", "gitlab", "apple_reminders") or state.connection_id == "apple_reminders" else TASK_FRESHNESS_SECONDS
+    if (
+        state.connection_id == "apple_reminders"
+        and state.phase == SourcePhase.PENDING
+        and state.last_success_at is None
+        and state.last_attempt_at is not None
+        and snapshot_at - state.last_attempt_at >= timedelta(seconds=300)
+    ):
+        return state.model_copy(update={"phase": SourcePhase.ERROR, "error_code": "helper_unavailable"})
     if (
         state.last_success_at is not None
         and snapshot_at - state.last_success_at >= timedelta(seconds=freshness)
@@ -1398,6 +1449,12 @@ def _upsert_states(connection: sqlite3.Connection, states: Sequence[SourceState]
         )
 
 
+def _task_deadline_from_row(row: sqlite3.Row) -> TaskDeadline | None:
+    if row["deadline_floating"] is not None:
+        return FloatingDeadline(value=datetime.fromisoformat(row["deadline_floating"]))
+    return _temporal_value(row["deadline_kind"], row["deadline_value"])
+
+
 def _task_from_row(row: sqlite3.Row) -> Task:
     return Task(
         id=row["id"],
@@ -1408,7 +1465,8 @@ def _task_from_row(row: sqlite3.Row) -> Task:
         blocked=bool(row["blocked"]),
         priority=TaskPriority(row["priority"]) if row["priority"] is not None else None,
         source_priority=row["source_priority"],
-        deadline=_temporal_value(row["deadline_kind"], row["deadline_value"]),
+        deadline=_task_deadline_from_row(row),
+        deadline_source_timezone=row["deadline_source_timezone"],
         planned_for=_date(row["planned_for"]),
         opportunity_for=_date(row["opportunity_for"]),
         project_id=row["project_id"],
@@ -1553,7 +1611,8 @@ def _upsert_task(
     *,
     replace_body: bool,
 ) -> None:
-    deadline_kind, deadline_value = _temporal_columns(task.deadline)
+    floating = task.deadline if isinstance(task.deadline, FloatingDeadline) else None
+    deadline_kind, deadline_value = _temporal_columns(None if floating else task.deadline)
     owner_column = "instance_id" if task.source.instance_id is not None else "account_id"
     connection.execute(
         f"""INSERT INTO task_records (
@@ -1561,8 +1620,8 @@ def _upsert_task(
             title, status, source_status, deadline_kind, deadline_value,
             planned_for, opportunity_for, project_id, source_collection_ref,
             source_updated_at, blocked, priority, source_priority, tags_json,
-            source_created_at, source_location
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            source_created_at, source_location, deadline_floating, deadline_source_timezone
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT({owner_column}, resource_kind, namespace, external_id)
         DO UPDATE SET id=excluded.id, source_url=excluded.source_url,
             title=excluded.title, status=excluded.status,
@@ -1577,7 +1636,9 @@ def _upsert_task(
             blocked=excluded.blocked, priority=excluded.priority,
             source_priority=excluded.source_priority, tags_json=excluded.tags_json,
             source_created_at=excluded.source_created_at,
-            source_location=excluded.source_location""",
+            source_location=excluded.source_location,
+            deadline_floating=excluded.deadline_floating,
+            deadline_source_timezone=excluded.deadline_source_timezone""",
         (
             task.id,
             *_task_source_values(task.source),
@@ -1597,6 +1658,8 @@ def _upsert_task(
             json.dumps(task.tags, ensure_ascii=False, separators=(",", ":")),
             _timestamp(task.source_created_at),
             task.source_location,
+            floating.value.isoformat() if floating else None,
+            task.deadline_source_timezone,
         ),
     )
     if task.description is not None:
@@ -1866,24 +1929,34 @@ class SQLiteStore:
     def initialize(self) -> None:
         with closing(self._connect()) as connection:
             while True:
-                connection.execute("BEGIN IMMEDIATE")
+                observed = connection.execute("PRAGMA user_version").fetchone()[0]
+                rebuilding_accounts = observed == APPLE_REMINDERS_SCHEMA_VERSION - 1
+                if rebuilding_accounts:
+                    connection.execute("PRAGMA foreign_keys = OFF")
                 try:
+                    connection.execute("BEGIN IMMEDIATE")
                     version = connection.execute("PRAGMA user_version").fetchone()[0]
                     if version > len(_MIGRATIONS):
-                        raise sqlite3.DatabaseError(
-                            "database schema is newer than this application"
-                        )
+                        raise sqlite3.DatabaseError("database schema is newer than this application")
                     if version == len(_MIGRATIONS):
                         connection.execute("COMMIT")
                         return
+                    if version != observed:
+                        connection.execute("ROLLBACK")
+                        continue
                     for statement in _MIGRATIONS[version]:
                         connection.execute(statement)
+                    if rebuilding_accounts and connection.execute("PRAGMA foreign_key_check").fetchone():
+                        raise sqlite3.IntegrityError("foreign key check failed during migration")
                     connection.execute(f"PRAGMA user_version = {version + 1}")
                     connection.execute("COMMIT")
                 except Exception:
                     if connection.in_transaction:
                         connection.execute("ROLLBACK")
                     raise
+                finally:
+                    if rebuilding_accounts:
+                        connection.execute("PRAGMA foreign_keys = ON")
 
     @staticmethod
     def _account_authorization(
@@ -4080,6 +4153,38 @@ class SQLiteStore:
                     ),
                     count_incomplete=any(task.status == TaskStatus.UNKNOWN for task in source_tasks),
                 ))
+            for row in connection.execute(
+                """SELECT l.list_id, l.name, p.account_id
+                   FROM reminders_lists l CROSS JOIN reminders_pairing p
+                   WHERE l.selected = 1 ORDER BY l.name, l.list_id"""
+            ):
+                source_id = f"apple_reminders:{row['list_id']}"
+                current_states = [
+                    state for state in states
+                    if state.connection_id == "apple_reminders"
+                    and state.account_id == row["account_id"] and state.scope == row["list_id"]
+                    and state.phase != SourcePhase.DISABLED
+                ]
+                if current_states:
+                    tasks.extend(
+                        WorkspaceTask(
+                            id=item["id"], title=item["title"], status=item["status"],
+                            deadline=_task_deadline_from_row(item), planned_for=_date(item["planned_for"]),
+                            project_id=item["project_id"], source_id=source_id,
+                        )
+                        for item in connection.execute(
+                            """SELECT id, title, status, deadline_kind, deadline_value,
+                                      deadline_floating, planned_for, project_id
+                               FROM task_records WHERE account_id = ? AND namespace = 'apple_reminders'
+                               AND source_collection_ref = ? ORDER BY id""",
+                            (row["account_id"], row["list_id"]),
+                        )
+                    )
+                sources.append(WorkspaceSource(
+                    id=source_id, label=f"Apple Reminders · {row['name']}", states=current_states,
+                    availability=_availability(current_states) if current_states else Availability.PENDING,
+                    count_incomplete=False,
+                ))
             self._append_workspace_issues(connection, snapshot_at, tasks, sources, issues_enabled)
             windows = {
                 row["task_id"]: WorkWindow(start_date=row["start_date"], end_date=row["end_date"])
@@ -4130,11 +4235,20 @@ class SQLiteStore:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 row = connection.execute(
-                    "SELECT account_id, instance_id, COALESCE(source_collection_ref, namespace) AS scope, status FROM task_records WHERE id = ?",
+                    "SELECT account_id, instance_id, namespace, COALESCE(source_collection_ref, namespace) AS scope, status FROM task_records WHERE id = ?",
                     (task_id,),
                 ).fetchone()
                 visible = False
-                if row is not None and row["instance_id"] is None:
+                if row is not None and row["namespace"] == "apple_reminders" and row["instance_id"] is None:
+                    visible = connection.execute(
+                        """SELECT 1 FROM reminders_pairing p
+                           JOIN reminders_lists l ON l.list_id = ? AND l.selected = 1
+                           JOIN source_states s ON s.account_id = p.account_id AND s.scope = l.list_id
+                           WHERE p.account_id = ? AND s.connection_id = 'apple_reminders'
+                           AND s.capability = 'tasks' AND s.phase != 'disabled'""",
+                        (row["scope"], row["account_id"]),
+                    ).fetchone() is not None
+                elif row is not None and row["instance_id"] is None:
                     for source in connection.execute("SELECT configuration_json, scope_id FROM tasknotes_sources"):
                         config = TaskNotesConfiguration.model_validate_json(source["configuration_json"])
                         if config.enabled and config.source_key == row["account_id"] and source["scope_id"] == row["scope"]:
@@ -4757,6 +4871,12 @@ class SQLiteStore:
                 ).fetchone()
                 if project_row is not None:
                     project = Project(**dict(project_row))
+            reminders_list = None
+            if task.source.namespace == "apple_reminders":
+                reminders_list = connection.execute(
+                    "SELECT name FROM reminders_lists WHERE list_id = ? AND selected = 1",
+                    (task.source_collection_ref,),
+                ).fetchone()
             connection.execute("COMMIT")
             return TaskDetailSnapshot(
                 task=task,
@@ -4769,6 +4889,7 @@ class SQLiteStore:
                     else all(state.stale for state in source_states)
                 ),
                 issue=issue,
+                reminders_list_name=reminders_list["name"] if reminders_list else None,
             )
         except (ValidationError, ValueError, TypeError, KeyError):
             if connection.in_transaction:

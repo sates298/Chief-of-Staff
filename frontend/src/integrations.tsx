@@ -1,5 +1,6 @@
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { copy } from "./copy";
+import { RemindersCard } from "./reminders";
 
 type Account = {
   id: string;
@@ -204,11 +205,12 @@ export function IntegrationsView() {
   }
 
   if (state.kind === "loading") {
-    return <div className="integration-message" role="status">{copy.integrations.loading}</div>;
+    return <><RemindersCard /><div className="integration-message" role="status">{copy.integrations.loading}</div></>;
   }
   if (state.kind === "error") {
     return (
       <section className="integration-page" aria-labelledby="integrations-title">
+        <RemindersCard />
         <div className="integration-alert error" role="alert">
           {safeMessage(errorMessages, state.code)}
           {state.canonicalOrigin && (
@@ -245,6 +247,7 @@ export function IntegrationsView() {
   );
   return (
     <section className="integration-page" aria-labelledby="integrations-title">
+      <RemindersCard />
 
       {resultMessage && <div className="integration-alert" role="status">{resultMessage}</div>}
       {grantMayRemain && (

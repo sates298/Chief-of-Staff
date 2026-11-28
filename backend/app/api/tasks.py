@@ -204,6 +204,7 @@ def task_detail(task_id: str, request: Request, response: Response) -> TaskDetai
         blocked=result.task.blocked,
         priority=result.task.priority,
         deadline=result.task.deadline,
+        deadline_source_timezone=result.task.deadline_source_timezone,
         planned_for=result.task.planned_for,
         opportunity_for=result.task.opportunity_for,
         project_id=result.task.project_id,
@@ -221,4 +222,5 @@ def task_detail(task_id: str, request: Request, response: Response) -> TaskDetai
         source_states=list(result.source_states),
         stale=result.stale,
         issue=result.issue,
+        reminders_list_name=result.reminders_list_name,
     )

@@ -34,7 +34,7 @@ docker compose up --build -d
 
 Open <http://127.0.0.1:8080>. Both published services bind to loopback. If changing `FRONTEND_PORT`, set `COS_PUBLIC_ORIGIN` to the matching `http://127.0.0.1:<port>`. `down` preserves standalone volumes; do not add `-v` unless deliberately deleting this installation.
 
-Compose can create the empty `secrets/standalone/issue-ca` directory and mounts it read-only. Google OAuth is optional through `compose.google.yaml`; standalone does not mount `/run/secrets` as a directory. Registering TaskNotes folders remains explicit and never creates source folders. A fresh installation starts with no provider accounts or registered sources. Mounting configuration is not provider consent; Calendar data and backup-readiness gates remain `false` and no storage/backup privacy attestation is implied. Gmail, Jira and Apple Reminders are not implemented; GitHub/GitLab issue acceptance gaps remain unchanged.
+Compose can create the empty `secrets/standalone/issue-ca` directory and mounts it read-only. Google OAuth is optional through `compose.google.yaml`; standalone does not mount `/run/secrets` as a directory. Registering TaskNotes folders remains explicit and never creates source folders. A fresh installation starts with no provider accounts or registered sources. Mounting configuration is not provider consent; Calendar data and backup-readiness gates remain `false` and no storage/backup privacy attestation is implied. Gmail and Jira are not implemented; Apple Reminders and GitHub/GitLab issue acceptance gaps remain open.
 
 #### Register TaskNotes folders (optional)
 
@@ -184,6 +184,19 @@ Browser smoke check: open the canonical Integracje URL and click **Połącz kont
 Stopping Compose with `docker compose down` preserves `cos_data` and `cos_credentials` by default; do not add `-v` unless deliberately deleting them. Key recovery/backup is deferred. The explicit confirmed reset command is `swift scripts/cos-security.swift reset-key`; it must stop the backend successfully before changing Keychain and then starts the backend locked. If the backend cannot be stopped, the Keychain item remains unchanged. Reset does not revoke old Google grants; every affected account must reconnect, and old grants must be manually revoked at <https://myaccount.google.com/permissions>. The confirmation phrase is `RESET COS CREDENTIAL VAULT AND RECONNECT`.
 
 For host-helper smoke checks, use a disposable Compose project/credential volume and a separate Keychain fixture item; never test `init-key` or `reset-key` against the production CoS item. Exercise empty and non-empty/staged vault inspection, unavailable-backend refusal, stop failure with the fixture key unchanged, and a successful isolated reset that starts locked. Backend unit tests use temporary directories only and do not mutate Keychain.
+
+## Apple Reminders (read-only, implementation under verification)
+
+The local macOS helper reads only explicitly selected reminder lists. The base Docker stack has no Apple database mounts, additional listener or Docker socket. Notes are stored in the existing private SQLite database and are included in backups; the Daily Brief excludes notes and shows only overdue/today and the next seven days. Restoring to a new database clears the Reminders pairing, list selections and cached Reminders tasks and notes. Old backups can still contain notes.
+
+The Zadania workspace shows all imported unfinished reminders by default, including undated and far-future items. Its work windows are local CoS records; they never modify Apple Reminders.
+
+After independently verifying private storage and backup handling, open Integracje on the canonical `http://127.0.0.1:8080` origin, pair Apple Reminders and copy the one-time token. On macOS 14 or later, run `./scripts/cos-reminders-setup install http://127.0.0.1:8080` in the logged-in user's terminal and paste the token at the hidden prompt. The command compiles and signs a local app bundle, requests full Reminders access interactively, and installs a per-user LaunchAgent with a 60-second interval. Select lists in Integracje after the helper publishes the catalog. Do not authorize lists or install the helper without the separate live-access approval required by this checkout's verification boundary.
+EventKit does not offer a read-only Reminders grant: macOS asks for full Reminders access. The helper itself uses only read APIs and never requests calendar access or writes reminders.
+
+To stop the LaunchAgent, run `./scripts/cos-reminders-setup remove`; review and delete the private directory printed by the command, then disconnect in Integracje to revoke the local token and purge live cached tasks and notes. Removing the helper does not revoke macOS privacy permission; manage that in System Settings. Deleting the live cache does not delete old backups or guarantee forensic erasure from SQLite files.
+
+EventKit authorization, list and item identifier stability, date/recurrence formats, LaunchAgent/TCC operation and end-to-end five-minute visibility have **not** been validated against live Apple data. A full source synchronization may change local identifiers and require explicit list reselection. A failure or incomplete read retains the last complete list snapshot; selected lists without a successful read remain pending or unavailable. No source writes, generated occurrences, links or attachments are imported.
 
 ## TaskNotes read-only sources
 
