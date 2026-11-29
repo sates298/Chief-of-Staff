@@ -96,3 +96,7 @@ Extend the source picker pattern to Date, Status, and Project. Each filter suppo
 Date supports the existing presets and one custom range. Selecting the custom range from All starts a date subset with that range. An existing subset can combine the range with presets. Preserve the existing date and work-window matching rules. The undated In progress shortcut continues to set only Date and Status, and its count continues to use only Project and Source.
 
 Use the existing workspace response and client-side filtering. Check keyboard interaction, filter combinations, persistence and migration, and the expanded picker in both themes and at narrow widths.
+
+## Follow-up: task workspace styling
+
+Use a consistent, locally available sans-serif stack for the Tasks workspace and its native controls. Give task titles clear visual priority over project and source labels. Use compact board lanes with counts, readable timeline dates in Polish order, and shared control styles for filters, navigation, and planning. Preserve theme support, keyboard focus, full source labels in the picker, and contained scrolling for the timeline and board on narrow screens.
