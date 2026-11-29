@@ -1049,6 +1049,7 @@ function IssueIntegrationsPanel() {
   const [busy, setBusy] = useState<string | null>(null);
   const [busyProvider, setBusyProvider] = useState<IssueProvider | null>(null);
   const [discovered, setDiscovered] = useState<Record<string, IssueCandidateView[]>>({});
+  const [owners, setOwners] = useState<Record<string, string>>({});
   const [openCandidate, setOpenCandidate] = useState<IssueCandidateDraft | null>(null);
   const [workflows, setWorkflows] = useState<IssueWorkflowView[]>([]);
   const [workflowDiagnostics, setWorkflowDiagnostics] = useState<string[]>([]);
@@ -1063,7 +1064,7 @@ function IssueIntegrationsPanel() {
   const statusController = useRef<AbortController | null>(null);
   const mounted = useRef(false);
   const busyRef = useRef<string | null>(null);
-  const candidateButtonRef = useRef<HTMLButtonElement | null>(null);
+  const candidateSelectRef = useRef<HTMLSelectElement | null>(null);
   const candidateGeneration = useRef(0);
 
   const load = useCallback(async () => {
@@ -1136,7 +1137,7 @@ function IssueIntegrationsPanel() {
   }, [load]);
 
   const closeCandidate = useCallback(() => {
-    const opener = candidateButtonRef.current;
+    const opener = candidateSelectRef.current;
     candidateGeneration.current += 1;
     setOpenCandidate(null);
     window.requestAnimationFrame(() => {
@@ -1213,7 +1214,14 @@ function IssueIntegrationsPanel() {
         { connection_id: connection.id },
       );
       if (mounted.current) {
-        setDiscovered((previous) => ({ ...previous, [connection.id]: parseIssueCandidates(value) }));
+        const candidates = parseIssueCandidates(value);
+        setDiscovered((previous) => ({ ...previous, [connection.id]: candidates }));
+        setOwners((previous) => candidates.some((item) => item.path.split("/")[0] === previous[connection.id])
+          ? previous : { ...previous, [connection.id]: "" });
+        if (openCandidate?.connectionId === connection.id &&
+            !candidates.some((item) => item.externalId === openCandidate.candidate.externalId)) {
+          closeCandidate();
+        }
       }
     });
   }
@@ -1663,41 +1671,53 @@ function IssueIntegrationsPanel() {
                 </button>
               </div>
               {!hasDiscovery && <p className="muted">{issueCopy.repositoriesNotDiscovered}</p>}
-              {candidates.length > 0 && (
-                <div className="issue-repository-list">
-                  <h4>{issueCopy.discover}</h4>
-                  {candidates.map((candidate) => {
-                    const existing = status?.repositories.find(
-                      (repository) => repository.instanceId === connection.instanceId &&
-                        repository.externalId === candidate.externalId,
-                    );
-                    return (
-                      <button
-                        className="issue-candidate"
-                        type="button"
-                        key={candidate.externalId}
-                        onClick={(event) => {
-                          candidateButtonRef.current = event.currentTarget;
-                          candidateGeneration.current += 1;
-                          setOpenCandidate({
-                            connectionId: connection.id,
-                            candidate,
-                            expectedRevision: existing?.configurationRevision ?? null,
-                          });
-                          setWorkflows([]);
-                          setWorkflowDiagnostics([]);
-                          setWorkflowChoice("");
-                          setMapping(Object.fromEntries(
-                            existing?.workflowMappings.map((item) => [item.externalValue, item.taskStatus]) ?? [],
-                          ));
-                          setProjectChoice(existing?.projectId ?? "");
-                          setNewProjectName("");
-                        }}
-                      >
-                        {candidate.path} · {existing?.selected ? issueCopy.selected : issueCopy.notSelected}
-                      </button>
-                    );
-                  })}
+              {hasDiscovery && candidates.length > 0 && (
+                <div className="issue-repository-picker">
+                  <label>
+                    {issueCopy.owner}
+                    <select value={owners[connection.id] ?? ""} onChange={(event) => {
+                      setOwners((previous) => ({ ...previous, [connection.id]: event.target.value }));
+                      if (openCandidate?.connectionId === connection.id) closeCandidate();
+                    }}>
+                      <option value="">{issueCopy.chooseOwner}</option>
+                      {[...new Set(candidates.map((candidate) => candidate.path.split("/")[0]))].map((owner) => (
+                        <option value={owner} key={owner}>{owner}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    {issueCopy.repository}
+                    <select
+                      disabled={!owners[connection.id]}
+                      value={openCandidate?.connectionId === connection.id ? openCandidate.candidate.externalId : ""}
+                      onChange={(event) => {
+                        const candidate = candidates.find((item) => item.externalId === event.target.value);
+                        if (!candidate) { closeCandidate(); return; }
+                        const existing = status?.repositories.find((repository) =>
+                          repository.instanceId === connection.instanceId && repository.externalId === candidate.externalId,
+                        );
+                        candidateSelectRef.current = event.currentTarget;
+                        candidateGeneration.current += 1;
+                        setOpenCandidate({ connectionId: connection.id, candidate,
+                          expectedRevision: existing?.configurationRevision ?? null });
+                        setWorkflows([]);
+                        setWorkflowDiagnostics([]);
+                        setWorkflowChoice("");
+                        setMapping(Object.fromEntries(
+                          existing?.workflowMappings.map((item) => [item.externalValue, item.taskStatus]) ?? [],
+                        ));
+                        setProjectChoice(existing?.projectId ?? "");
+                        setNewProjectName("");
+                      }}
+                    >
+                      <option value="">{issueCopy.chooseRepository}</option>
+                      {candidates.filter((candidate) => candidate.path.split("/")[0] === owners[connection.id]).map((candidate) => (
+                        <option value={candidate.externalId} key={candidate.externalId}>
+                          {candidate.path.split("/").slice(1).join("/")}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                 </div>
               )}
               {hasDiscovery && candidates.length === 0 && (
@@ -1827,10 +1847,13 @@ function IssueIntegrationsPanel() {
       {status && providerRepositories.length > 0 && (
         <div className="issue-repository-list issue-shared-repositories">
           <h3>{issueCopy.repositories}</h3>
-          {[...new Map(providerRepositories.map((repository) => [
-            `${repository.instanceId}:${repository.externalId}`,
-            repository,
-          ] as const)).values()].map((repository) => {
+          {[true, false].map((selected) => {
+            const repositories = [...new Map(providerRepositories.map((repository) => [
+              `${repository.instanceId}:${repository.externalId}`, repository,
+            ] as const)).values()].filter((repository) => providerRepositories.some((item) =>
+              item.instanceId === repository.instanceId && item.externalId === repository.externalId && item.selected,
+            ) === selected);
+            const rows = repositories.map((repository) => {
             const coverage = providerRepositories.filter(
               (item) => item.instanceId === repository.instanceId &&
                 item.externalId === repository.externalId,
@@ -1916,6 +1939,10 @@ function IssueIntegrationsPanel() {
                   })}
                 </div>
               </article>
+            );
+            });
+            return selected ? rows : repositories.length > 0 && (
+              <details key="disabled"><summary>{issueCopy.disabledRepositories}</summary>{rows}</details>
             );
           })}
         </div>
