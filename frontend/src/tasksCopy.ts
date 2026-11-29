@@ -14,6 +14,8 @@ export const tasksCopy = {
   overdueReminder: "Przypomnienie o zaległym zadaniu", originalDeadline: "Pierwotny termin",
   overdueDeadline: "Termin po czasie", savedWindow: "Własny plan dni", guide: "Orientacyjnie od dziś do terminu", overlap: "Nakładające się plany",
   plan: "Zaplanuj", changePlan: "Zmień plan", removePlan: "Usuń plan", save: "Zapisz", cancel: "Anuluj",
+  timelineInstruction: "Kliknij dzień lub przeciągnij przez kilka dni w wybranym wierszu.",
+  savingPlan: "Zapisywanie planu…",
   invalidWindow: "Podaj poprawny zakres dat; koniec nie może być przed początkiem.", planFailed: "Nie udało się zapisać planu. Spróbuj ponownie.", deadlineWarning: "Plan kończy się po terminie zadania. Możesz go zapisać.",
   planSaved: "Plan zapisany.", planRemoved: "Plan usunięty.",
   noDated: "Brak datowanych zadań w tym okresie.",

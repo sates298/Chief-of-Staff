@@ -25,12 +25,14 @@
 .tasks-section h2 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: -.02em; }
 .tasks-section-heading, .tasks-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .tasks-section-heading { justify-content: space-between; gap: 14px; }
-.tasks-controls button, .tasks-source-options button, .tasks-card-plan, .tasks-workspace dialog button {
+.tasks-controls button, .tasks-timeline-controls button, .tasks-source-options button, .tasks-card-plan, .tasks-workspace dialog button {
   min-height: 34px; padding: 6px 10px; color: var(--text); background: var(--surface);
   border: 1px solid var(--border); border-radius: 8px; font-size: 12px; font-weight: 600;
 }
-.tasks-controls button:hover, .tasks-source-options button:hover, .tasks-card-plan:hover, .tasks-workspace dialog button:not(:disabled):hover { background: var(--accent-soft); color: var(--accent); }
+.tasks-controls button:hover, .tasks-timeline-controls button:hover, .tasks-source-options button:hover, .tasks-card-plan:hover, .tasks-workspace dialog button:not(:disabled):hover { background: var(--accent-soft); color: var(--accent); }
 .tasks-legend { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.65; }
+.tasks-timeline-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.tasks-timeline-controls p { margin: 0; color: var(--text); }
 .tasks-grid-scroll { overflow-x: auto; max-width: 100%; border-radius: 8px; }
 .tasks-grid { border-collapse: collapse; table-layout: fixed; min-width: 1450px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .tasks-grid th, .tasks-grid td { border: 1px solid var(--border); text-align: center; width: 42px; height: 38px; }
@@ -40,7 +42,19 @@
 .tasks-today-label { color: var(--accent); font-size: 10px; font-weight: 700; }
 .tasks-grid button { border: 0; background: none; color: var(--text); text-align: left; font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
 .tasks-grid button:hover { color: var(--accent); }
+.tasks-row-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.tasks-grid .tasks-timeline-plan {
+  min-height: 28px; padding: 3px 7px; color: var(--accent); border: 1px solid var(--border); border-radius: 6px;
+}
+.tasks-grid .tasks-timeline-plan:hover, .tasks-grid .tasks-timeline-plan[aria-pressed="true"] {
+  background: var(--accent-soft); border-color: var(--accent);
+}
 .tasks-grid td { position: relative; color: var(--accent); }
+.tasks-planning-row td { cursor: crosshair; user-select: none; }
+.tasks-range-preview {
+  position: absolute; bottom: 3px; left: 3px; right: 3px; height: 5px;
+  border: 1px dashed var(--accent); background: var(--accent-soft); pointer-events: none;
+}
 .tasks-bar { display: block; position: absolute; top: 15px; left: 0; right: 0; height: 8px; }
 .tasks-bar-saved { background: var(--accent); border: 1px solid var(--accent); }
 .tasks-bar-guide { border-top: 2px dashed var(--accent); }

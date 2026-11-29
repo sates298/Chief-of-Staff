@@ -329,6 +329,8 @@ Key backup/recovery is not implemented. Losing the Keychain key does not make SQ
 
 The Tasks workspace supports an inclusive, date-only personal work window stored locally in CoS. It never changes source deadlines, source plans, task status, Calendar or Daily Brief. The table shows saved windows as solid bars and an unsaved today-to-deadline guide for in-progress tasks as dashed; overlaps are informational. Terminal retained TaskNotes tasks may clear an old window only. Cached stale tasks remain editable while visible; issue tasks must satisfy the shared source eligibility checks.
 
+In **Daty zadań**, click **Zaplanuj** on an editable row and drag across its dates. The highlighted range includes both endpoints. Click a single date for a one-day plan. Releasing on a date saves the range and replaces any previous work window once the save succeeds. Press Escape to cancel before saving. Tap **Zaplanuj** or activate it with Enter or Space to open the date dialog, which also supports ranges outside the displayed four weeks. The board still offers the date dialog and plan removal.
+
 Windows survive restart, incomplete sync and private backup/restore with retained task records. Physical cache deletion cascades to the window; restore does not bypass source reselect/reconnect gates. The planning session is `GET /api/tasks/planning-session`; `PUT` and `DELETE /api/tasks/{task_id}/work-window` require the task request marker, canonical Host and Origin, browser session cookie and CSRF token. Implementation is not independently accepted.
 
 ## Local development and checks

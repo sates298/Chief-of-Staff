@@ -100,3 +100,12 @@ Use the existing workspace response and client-side filtering. Check keyboard in
 ## Follow-up: task workspace styling
 
 Use a consistent, locally available sans-serif stack for the Tasks workspace and its native controls. Give task titles clear visual priority over project and source labels. Use compact board lanes with counts, readable timeline dates in Polish order, and shared control styles for filters, navigation, and planning. Preserve theme support, keyboard focus, full source labels in the picker, and contained scrolling for the timeline and board on narrow screens.
+
+## Follow-up: plan from the task timeline
+
+- Show `Zaplanuj` on editable rows displayed in `Daty zadań`. A mouse click activates selection for that task. Keyboard activation opens the existing date dialog, which also supports ranges outside the four-week view.
+- Preview the inclusive date range while dragging in the task row. Save on release over a date in that row, including a one-day click and reverse drags. Escape, a release outside the row, loss of the target, and pointer cancellation discard the selection before saving.
+- Use the existing work-window PUT and its eligibility and security checks. The preview is temporary and the saved range changes only after a successful response. A failed save leaves the prior range visible and allows another attempt. The board retains its date dialog and removal action.
+- Verify with disposable synthetic data in both themes and desktop and narrow layouts. Check forward and reverse drags, single-day selection, replacement and reload, cancellation, API failure, terminal tasks, and keyboard entry. The gesture adds no schema or API changes.
+
+Scoped verification used Chromium at 1440 px and 375 px with a disposable loopback FastAPI and SQLite fixture. Drag preview, replacement and readback, single-day selection, cancellation, failed save and retry, terminal-row controls, and keyboard dialog entry passed. Frontend typecheck, production build, 11 frontend tests, nine task workspace backend tests, and Compose configuration validation passed. Docker daemon access was unavailable in the sandbox. No live provider data was used.
