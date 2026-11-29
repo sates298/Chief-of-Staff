@@ -24,7 +24,7 @@ export function matchesTask(task: FilterTask, filters: Filters, timezone: string
     switch (date) {
       case "dated": return values.length > 0 || !!window;
       case "undated": return values.length === 0 && !window;
-      case "overdue": return deadline !== null && deadline < today && ["backlog", "todo", "in_progress"].includes(task.status);
+      case "overdue": return isOverdue(task.status, deadline, today);
       case "upcoming": return values.some((value) => value > today) || !!window && window.end_date > today;
       case "custom": return values.some((value) => (!filters.from || value >= filters.from) && (!filters.to || value <= filters.to)) || !!window && (!filters.to || window.start_date <= filters.to) && (!filters.from || window.end_date >= filters.from);
       default: return false;
@@ -44,4 +44,15 @@ export function taskDates(task: FilterTask, timezone: string): { deadline: strin
 export function toggleFilterOption(selection: SourceSelection, id: string, availableIds: string[], checked: boolean, customDate: boolean): SourceSelection {
   if (customDate && id === "custom" && checked && selection.mode === "all") return { mode: "subset", ids: ["custom"] };
   return toggleSource(selection, id, availableIds, checked);
+}
+
+export function isOverdue(status: string, deadline: string | null, today: string): boolean {
+  return deadline !== null && deadline < today && ["backlog", "todo", "in_progress"].includes(status);
+}
+export function timelineRowVisible(task: FilterTask, timezone: string, today: string, visibleDays: string[], range: { start: string; end: string } | null): boolean {
+  if (visibleDays.length === 0) return false;
+  const dates = taskDates(task, timezone);
+  return visibleDays.some((day) => day === dates.deadline || day === dates.planned)
+    || !!range && range.start <= visibleDays[visibleDays.length - 1] && range.end >= visibleDays[0]
+    || visibleDays.includes(today) && isOverdue(task.status, dates.deadline, today);
 }

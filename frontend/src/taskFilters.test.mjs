@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { matchesScope, matchesTask, readFilters, toggleFilterOption } from "./taskFilters.ts";
+import { isOverdue, matchesScope, matchesTask, readFilters, timelineRowVisible, toggleFilterOption } from "./taskFilters.ts";
 const subset = (...ids) => ({ mode: "subset", ids });
 const task = (overrides = {}) => ({ status: "in_progress", project_id: "p1", source_id: "s1", deadline: null, planned_for: null, work_window: null, ...overrides });
 
@@ -38,4 +38,36 @@ test("custom selected from all starts a custom-only filter; subsets retain OR", 
   assert.deepEqual(toggleFilterOption({ mode: "all" }, "custom", presets, true, true), subset("custom"));
   assert.deepEqual(toggleFilterOption(subset("overdue"), "custom", presets, true, true), subset("overdue", "custom"));
   assert.deepEqual(toggleFilterOption({ mode: "all" }, "overdue", presets, false, true), subset("dated", "undated", "upcoming"));
+});
+
+test("overdue classification is shared with the date filter", () => {
+  const f = { ...readFilters({}), dates: subset("overdue") };
+  for (const status of ["backlog", "todo", "in_progress", "done", "canceled", "unknown"]) {
+    const item = task({ status, deadline: { kind: "date", value: "2025-01-01" } });
+    const expected = ["backlog", "todo", "in_progress"].includes(status);
+    assert.equal(isOverdue(status, "2025-01-01", "2026-06-01"), expected);
+    assert.equal(matchesTask(item, f, "UTC", "2026-06-01"), expected);
+  }
+  assert.equal(isOverdue("todo", "2026-06-01", "2026-06-01"), false);
+  assert.equal(isOverdue("todo", null, "2026-06-01"), false);
+});
+
+test("timeline includes distant overdue tasks only when today is visible", () => {
+  const old = task({ deadline: { kind: "date", value: "2024-01-01" } });
+  const todayRange = ["2026-06-01", "2026-06-02"];
+  assert.equal(timelineRowVisible(old, "UTC", "2026-06-01", todayRange, null), true);
+  assert.equal(timelineRowVisible(old, "UTC", "2026-06-01", ["2026-06-08"], null), false);
+  assert.equal(timelineRowVisible(old, "UTC", "2026-06-01", ["2024-01-01"], null), true);
+  assert.equal(timelineRowVisible(task({ ...old, status: "done" }), "UTC", "2026-06-01", todayRange, null), false);
+  assert.equal(timelineRowVisible(task({ planned_for: "2026-06-02" }), "UTC", "2026-06-01", todayRange, null), true);
+  assert.equal(timelineRowVisible(task(), "UTC", "2026-06-01", todayRange, { start: "2026-05-31", end: "2026-06-01" }), true);
+  assert.equal(timelineRowVisible(old, "UTC", "2026-06-01", [], null), false);
+});
+
+test("instant deadlines use app timezone while floating dates retain their date", () => {
+  const instant = task({ deadline: { kind: "instant", value: "2026-05-31T23:30:00Z" } });
+  const floating = task({ deadline: { kind: "floating", value: "2026-05-31T23:30:00" } });
+  assert.equal(timelineRowVisible(instant, "Europe/Warsaw", "2026-06-01", ["2026-06-01"], null), true); // original deadline is today
+  assert.equal(matchesTask(instant, { ...readFilters({}), dates: subset("overdue") }, "Europe/Warsaw", "2026-06-01"), false);
+  assert.equal(matchesTask(floating, { ...readFilters({}), dates: subset("overdue") }, "Europe/Warsaw", "2026-06-01"), true);
 });

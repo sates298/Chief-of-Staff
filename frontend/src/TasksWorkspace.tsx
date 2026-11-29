@@ -3,7 +3,7 @@ import type { Project } from "./brief";
 import { tasksCopy as c } from "./tasksCopy";
 import "./tasks.css";
 import { sourceSelected, type SourceSelection } from "./sourceSelection";
-import { localDay, matchesScope, matchesTask, readFilters, taskDates, toggleFilterOption, type Filters } from "./taskFilters";
+import { isOverdue, localDay, matchesScope, matchesTask, readFilters, taskDates, timelineRowVisible, toggleFilterOption, type Filters } from "./taskFilters";
 
 type Stage = keyof typeof c.stages;
 type Availability = "not_configured" | "disabled" | "pending" | "ready" | "partial" | "unavailable";
@@ -169,7 +169,7 @@ export function TasksWorkspace({ onOpen, onSnapshot }: { onOpen: (id: string) =>
   };
   const visibleDays = windowStart ? Array.from({ length: 28 }, (_, i) => shift(windowStart, i)) : [];
   const overlaps = new Set(visibleDays.filter((day) => filtered.filter((task) => task.work_window && !["done", "canceled"].includes(task.status) && intersects(task.work_window.start_date, task.work_window.end_date, day, day)).length >= 2));
-  const rows = timezone && today && visibleDays.length ? filtered.filter((task) => { const dates = taskDates(task, timezone); const range = taskRange(task, timezone, today); return visibleDays.some((day) => day === dates.deadline || day === dates.planned) || !!range && intersects(range.start, range.end, visibleDays[0], visibleDays[visibleDays.length - 1]); }) : [];
+  const rows = timezone && today ? filtered.filter((task) => timelineRowVisible(task, timezone, today, visibleDays, taskRange(task, timezone, today))) : [];
   return <div className="content tasks-workspace">
     <div className="page-heading"><div><h1>{c.title}</h1><p>{c.intro}</p></div><button type="button" className="integration-button" onClick={() => setAttempt((n) => n + 1)}>{c.refresh}</button></div>
     {planStatus && <p role="status">{planStatus}</p>}
@@ -193,8 +193,42 @@ export function TasksWorkspace({ onOpen, onSnapshot }: { onOpen: (id: string) =>
         <FilterPicker title={c.source} selection={filters.sources} options={[...snapshot.sources.map((source) => ({ id: source.id, label: `${source.label} (${failed ? `${c.historicalStatus} ${c.historicalAvailability[source.availability]}` : c[source.availability]}${source.count_incomplete ? `, ${c.incomplete}` : ""})` })), ...(filters.sources.mode === "subset" ? filters.sources.ids.filter((id) => !snapshot.sources.some((source) => source.id === id)).map((id) => ({ id, label: `${id} (${c.unavailable}, ${c.incomplete})` })) : [])]} onChange={(selection) => setSelection("sources", selection)} />
       </div>
       <section className="tasks-section" aria-labelledby="tasks-timeline-title"><div className="tasks-section-heading"><h2 id="tasks-timeline-title">{c.timeline}</h2><div className="tasks-controls"><button type="button" onClick={() => windowStart && setWindowStart(shift(windowStart, -28))}>{c.previous}</button><button type="button" onClick={() => today && setWindowStart(startOfWeek(today))}>{c.today}</button><button type="button" onClick={() => windowStart && setWindowStart(shift(windowStart, 28))}>{c.next}</button></div></div>
-        <p className="tasks-legend">{c.deadline}: ● · {c.overdueDeadline}: ! · {c.planned}: ◆ · {c.savedWindow}: ▰ · {c.guide}: ┄ · {c.overlap}: ▧</p>
-        <div className="tasks-grid-scroll" tabIndex={0}><table className="tasks-grid"><thead><tr><th>{c.title}</th>{visibleDays.map((day) => <th key={day} scope="col" className={[overlaps.has(day) ? "tasks-overlap" : "", day === today ? "tasks-today" : ""].join(" ")} title={overlaps.has(day) ? c.overlap : undefined} aria-current={day === today ? "date" : undefined}><time dateTime={day} aria-label={new Intl.DateTimeFormat("pl-PL", { dateStyle: "full", timeZone: "UTC" }).format(new Date(`${day}T00:00:00Z`))}>{day === today && <span className="tasks-today-label">{c.today}</span>}{`${day.slice(8, 10)}.${day.slice(5, 7)}`}</time></th>)}</tr></thead><tbody>{rows.map((task) => { const dates = taskDates(task, timezone!); const range = taskRange(task, timezone!, today!); return <tr key={task.id}><th scope="row"><button type="button" onClick={() => onOpen(task.id)}>{task.title}</button></th>{visibleDays.map((day) => { const inside = range && intersects(range.start, range.end, day, day); const overdue = dates.deadline === day && day < today!; return <td key={day} className={[overlaps.has(day) ? "tasks-overlap" : "", day === today ? "tasks-today" : ""].join(" ")}>{inside && <span className={`tasks-bar tasks-bar-${range.kind}`} title={range.kind === "saved" ? c.savedWindow : c.guide} aria-label={range.kind === "saved" ? c.savedWindow : c.guide} />}{dates.deadline === day && <span className="tasks-marker" title={overdue ? c.overdueDeadline : c.deadline} aria-label={overdue ? c.overdueDeadline : c.deadline}>{overdue ? "!" : "●"}</span>}{dates.planned === day && <span className="tasks-marker" title={c.planned} aria-label={c.planned}>◆</span>}</td>; })}</tr>; })}</tbody></table></div>
+        <p className="tasks-legend">{c.deadline}: ● · {c.overdueDeadline}: ! · {c.overdueReminder}: ⚠ · {c.planned}: ◆ · {c.savedWindow}: ▰ · {c.guide}: ┄ · {c.overlap}: ▧</p>
+        <div className="tasks-grid-scroll" tabIndex={0}>
+          <table className="tasks-grid">
+            <thead><tr>
+              <th>{c.title}</th>
+              {visibleDays.map((day) => <th key={day} scope="col" className={[overlaps.has(day) ? "tasks-overlap" : "", day === today ? "tasks-today" : ""].join(" ")} title={overlaps.has(day) ? c.overlap : undefined} aria-current={day === today ? "date" : undefined}>
+                <time dateTime={day} aria-label={new Intl.DateTimeFormat("pl-PL", { dateStyle: "full", timeZone: "UTC" }).format(new Date(`${day}T00:00:00Z`))}>
+                  {day === today && <span className="tasks-today-label">{c.today}</span>}{`${day.slice(8, 10)}.${day.slice(5, 7)}`}
+                </time>
+              </th>)}
+            </tr></thead>
+            <tbody>{rows.map((task) => {
+              const dates = taskDates(task, timezone!);
+              const range = taskRange(task, timezone!, today!);
+              const reminder = isOverdue(task.status, dates.deadline, today!) && visibleDays.includes(today!);
+              const deadlineLabel = dates.deadline ? `${dates.deadline.slice(8, 10)}.${dates.deadline.slice(5, 7)}.${dates.deadline.slice(0, 4)}` : "";
+              const reminderLabel = `${c.overdueReminder} · ${c.originalDeadline}: ${deadlineLabel}`;
+              return <tr key={task.id}>
+                <th scope="row">
+                  <button type="button" onClick={() => onOpen(task.id)}>{task.title}</button>
+                  {reminder && dates.deadline && !visibleDays.includes(dates.deadline) && <span className="tasks-original-deadline">{c.originalDeadline}: <time dateTime={dates.deadline}>{deadlineLabel}</time></span>}
+                </th>
+                {visibleDays.map((day) => {
+                  const inside = range && intersects(range.start, range.end, day, day);
+                  const overdue = dates.deadline === day && day < today!;
+                  return <td key={day} className={[overlaps.has(day) ? "tasks-overlap" : "", day === today ? "tasks-today" : ""].join(" ")}>
+                    {inside && <span className={`tasks-bar tasks-bar-${range.kind}`} title={range.kind === "saved" ? c.savedWindow : c.guide} aria-label={range.kind === "saved" ? c.savedWindow : c.guide} />}
+                    {dates.deadline === day && <span className="tasks-marker" title={overdue ? c.overdueDeadline : c.deadline} aria-label={overdue ? c.overdueDeadline : c.deadline}>{overdue ? "!" : "●"}</span>}
+                    {reminder && day === today && <span className="tasks-overdue-reminder" role="img" title={reminderLabel} aria-label={reminderLabel}>⚠</span>}
+                    {dates.planned === day && <span className="tasks-marker" title={c.planned} aria-label={c.planned}>◆</span>}
+                  </td>;
+                })}
+              </tr>;
+            })}</tbody>
+          </table>
+        </div>
         {rows.length === 0 && <p>{c.noDated}</p>}
         <button className="integration-button" type="button" onClick={() => { setFilters((old) => ({ ...old, dates: { mode: "subset", ids: ["undated"] }, statuses: { mode: "subset", ids: ["in_progress"] } })); board.current?.scrollIntoView(); board.current?.focus(); }}>{c.count}: {canCount && timezone ? count : "—"}{countIncomplete && canCount ? ` (${c.incomplete})` : ""}</button>
       </section>

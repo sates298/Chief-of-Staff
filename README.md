@@ -18,6 +18,8 @@ Timeline entries preserve occurrence identity and provider status, show compact 
 
 The four-week task grid highlights the current day in the configured application timezone with a `Dziś` header. Date, status, project and source each support multiple choices, select all and clear. A task must match at least one choice in each filter. A custom date range can be combined with date presets. Filters persist locally and previous single choices migrate automatically. Select all includes newly available options. An explicit subset stays restricted when an option disappears, and an empty selection displays no tasks. The filters apply to the grid, Kanban and overlap indicators. The undated In progress count scopes only to project and source. Incomplete coverage is labeled and unavailable data is shown without a numeric count. Task selection uses the existing persisted detail dialog.
 
+The `Dziś` column shows an overdue reminder for unfinished tasks that match the filters, including deadlines outside the visible range. The original deadline stays on its actual date. When that date is outside the range, it is also shown beside the task title.
+
 The obsolete `COS_TASKS_WORKSPACE_ISSUES_ENABLED` setting has been removed. Eligible cached issues are available without a workspace flag, including for existing local CoS day-window planning. Remove this variable from older environment/service configuration before upgrading; the backend rejects unsupported `COS_` settings. No data migration or new provider access is required. See the [approved refinements and acceptance scope](docs/plans/TASK_WORKSPACE_REFINEMENTS_PLAN.md); independent acceptance is pending.
 
 
