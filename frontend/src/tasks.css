@@ -27,3 +27,11 @@
 .tasks-workspace dialog { max-width: min(90vw, 480px); color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
 .tasks-workspace dialog form { display: grid; gap: 12px; }
 .tasks-workspace dialog label { display: grid; gap: 4px; }
+
+.tasks-grid .tasks-today { background-color: var(--soft); border-left: 2px solid var(--accent); border-right: 2px solid var(--accent); }
+.tasks-source-filter { align-self: start; color: var(--text); min-width: 0; max-width: 100%; }
+.tasks-source-filter summary { cursor: pointer; padding: 8px; border: 1px solid var(--border); border-radius: 6px; }
+.tasks-source-options { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 10px; background: var(--surface); border: 1px solid var(--border); }
+.tasks-source-options label { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.tasks-source-options label span { min-width: 0; overflow-wrap: anywhere; }
+.tasks-source-options input { min-width: 0; flex: none; }

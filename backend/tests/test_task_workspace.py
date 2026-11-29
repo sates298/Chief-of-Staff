@@ -10,7 +10,9 @@ from fastapi import HTTPException, Request, Response
 from app.api.tasks import task_workspace
 from app.config import AppConfig
 from types import SimpleNamespace
+from unittest.mock import patch
 from app.persistence.sqlite import SQLiteStore
+from app.persistence import sqlite as persistence
 import test_issues
 import test_tasknotes
 import asyncio
@@ -27,7 +29,7 @@ class TaskWorkspaceTests(unittest.TestCase):
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         self.assertTrue(fixture.store.reconcile_issue_repository(fixture.batch(fixture.cursor(), (test_issues.issue_fact("unknown", workflow=None),))))
-        app = create_app(AppConfig(tasks_workspace_issues_enabled=True))
+        app = create_app(AppConfig())
         app.state.store = fixture.store
         def request(method, path, **kwargs):
             return asyncio.run(test_integrations_api.asgi_request(app, method, path, **kwargs))
@@ -54,23 +56,21 @@ class TaskWorkspaceTests(unittest.TestCase):
         task_id = fixture.task_id("unknown")
         window = WorkWindow(start_date=date(2026, 11, 7), end_date=date(2026, 11, 8))
         before = fixture.store.read_snapshot(NOW)
-        with self.assertRaises(LookupError):
-            fixture.store.write_task_work_window(task_id, window, issues_enabled=False)
-        fixture.store.write_task_work_window(task_id, window, issues_enabled=True)
+        fixture.store.write_task_work_window(task_id, window)
         self.assertEqual(fixture.store.read_snapshot(NOW), before)
         restarted = SQLiteStore(fixture.path)
-        self.assertEqual(restarted.read_task_workspace(NOW, "Europe/Warsaw", issues_enabled=True).tasks[0].work_window, window)
+        self.assertEqual(restarted.read_task_workspace(NOW, "Europe/Warsaw").tasks[0].work_window, window)
         changed = WorkWindow(start_date=date(2026, 11, 9), end_date=date(2026, 11, 9))
-        restarted.write_task_work_window(task_id, changed, issues_enabled=True)
+        restarted.write_task_work_window(task_id, changed)
         failed = fixture.batch(fixture.cursor(), (), issues_complete=False, workflow_complete=False, eligibility_complete=False, issue_error_code="provider_unavailable")
         self.assertTrue(fixture.store.reconcile_issue_repository(failed))
-        self.assertEqual(restarted.read_task_workspace(NOW, "Europe/Warsaw", issues_enabled=True).tasks[0].work_window, changed)
-        restarted.write_task_work_window(task_id, None, issues_enabled=True)
-        self.assertIsNone(restarted.read_task_workspace(NOW, "Europe/Warsaw", issues_enabled=True).tasks[0].work_window)
-        restarted.write_task_work_window(task_id, window, issues_enabled=True)
+        self.assertEqual(restarted.read_task_workspace(NOW, "Europe/Warsaw").tasks[0].work_window, changed)
+        restarted.write_task_work_window(task_id, None)
+        self.assertIsNone(restarted.read_task_workspace(NOW, "Europe/Warsaw").tasks[0].work_window)
+        restarted.write_task_work_window(task_id, window)
         fixture.store.set_issue_repository_selection("connection-a", fixture.repository.id, enabled=False)
         with self.assertRaises(LookupError):
-            restarted.write_task_work_window(task_id, window, issues_enabled=True)
+            restarted.write_task_work_window(task_id, window)
         with sqlite3.connect(fixture.path) as connection:
             self.assertEqual(connection.execute("SELECT count(*) FROM task_work_windows").fetchone()[0], 0)
 
@@ -83,7 +83,7 @@ class TaskWorkspaceTests(unittest.TestCase):
         facts = (test_issues.issue_fact("active"), test_issues.issue_fact("backlog", workflow="backlog"), test_issues.issue_fact("unknown", workflow=None))
         self.assertTrue(fixture.store.reconcile_issue_repository(fixture.batch(fixture.cursor(), facts)))
         self.assertTrue(fixture.store.reconcile_issue_repository(fixture.batch(fixture.cursor("connection-b"), facts)))
-        result = fixture.store.read_task_workspace(NOW, "Europe/Warsaw", issues_enabled=True)
+        result = fixture.store.read_task_workspace(NOW, "Europe/Warsaw")
         self.assertEqual({task.status.value for task in result.tasks}, {"in_progress", "backlog", "unknown"})
         self.assertEqual(len(result.tasks), 3)
         self.assertTrue(result.sources[0].count_incomplete)
@@ -91,16 +91,38 @@ class TaskWorkspaceTests(unittest.TestCase):
         self.assertEqual(fixture.store.read_task_detail(fixture.task_id("active"), NOW).description, "Synthetic issue body.")
         failed = fixture.batch(fixture.cursor(), (), issues_complete=False, workflow_complete=False, eligibility_complete=False, issue_error_code="provider_unavailable")
         self.assertTrue(fixture.store.reconcile_issue_repository(failed))
-        failed_view = fixture.store.read_task_workspace(NOW, "Europe/Warsaw", issues_enabled=True)
+        failed_view = fixture.store.read_task_workspace(NOW, "Europe/Warsaw")
         self.assertEqual(len(failed_view.tasks), 3)
         self.assertEqual(failed_view.availability.value, "partial")
-        stale = fixture.store.read_task_workspace(NOW + timedelta(seconds=301), "Europe/Warsaw", issues_enabled=True)
+        stale = fixture.store.read_task_workspace(NOW + timedelta(seconds=301), "Europe/Warsaw")
         self.assertEqual(stale.availability.value, "partial")
         fixture.store.set_issue_repository_selection("connection-a", fixture.repository.id, enabled=False)
         fixture.store.set_issue_repository_selection("connection-b", fixture.repository.id, enabled=False)
-        self.assertEqual(fixture.store.read_task_workspace(NOW, "Europe/Warsaw", issues_enabled=True).tasks, [])
+        self.assertEqual(fixture.store.read_task_workspace(NOW, "Europe/Warsaw").tasks, [])
 
-    def test_issue_flag_hides_only_issue_projection_in_mixed_cache(self):
+    def test_brief_query_only_materializes_authoritative_active_issues(self):
+        fixture = test_issues.IssueIdentityAndPersistenceTests(methodName="test_repository_update_requires_revision_and_preserves_cached_mapping")
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        facts = (test_issues.issue_fact("active"),) + tuple(
+            test_issues.issue_fact(f"{stage}-{index}", workflow=stage)
+            for stage in ("todo", "backlog") for index in range(100)
+        )
+        self.assertTrue(fixture.store.reconcile_issue_repository(fixture.batch(fixture.cursor(), facts)))
+        observed = []
+        original = persistence._eligible_issue_rows
+        def capture(*args, **kwargs):
+            rows = original(*args, **kwargs)
+            observed.append((kwargs.get("brief_only", False), len(rows)))
+            return rows
+        with patch.object(persistence, "_eligible_issue_rows", side_effect=capture):
+            brief = fixture.store.read_snapshot(NOW)
+            workspace = fixture.store.read_task_workspace(NOW, "Europe/Warsaw")
+        self.assertEqual(observed, [(True, 1), (False, 201)])
+        self.assertEqual([task.id for task in brief.tasks.items], [fixture.task_id("active")])
+        self.assertEqual(len(workspace.tasks), 201)
+
+    def test_issue_projection_in_mixed_cache(self):
         fixture = test_issues.IssueIdentityAndPersistenceTests(methodName="test_repository_update_requires_revision_and_preserves_cached_mapping")
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
@@ -110,8 +132,7 @@ class TaskWorkspaceTests(unittest.TestCase):
         self.assertTrue(fixture.store.reconcile_issue_repository(fixture.batch(fixture.cursor(), (fact,))))
         self.assertTrue(fixture.store.reconcile_issue_repository(fixture.batch(fixture.cursor("connection-b"), (fact,))))
         issue_only = fixture.store.read_task_workspace(NOW, "Europe/Warsaw")
-        self.assertEqual((issue_only.tasks, issue_only.sources, issue_only.projects), ([], [], []))
-        self.assertEqual(issue_only.availability.value, "not_configured")
+        self.assertEqual(len(issue_only.tasks), 1)
 
         notes = test_tasknotes.TaskNotesTests(methodName="test_explicit_mapping_reads_metadata_body_project_and_safe_source_link")
         notes.setUp()
@@ -123,12 +144,7 @@ class TaskWorkspaceTests(unittest.TestCase):
         self.assertTrue(fixture.store.reconcile_tasks(scan.tasks, scan.projects, scan.project_mappings, [state], account_id="fixture-source", namespace=source.namespace, scope=source.scope_id, complete=True))
         brief_before = fixture.store.read_snapshot(NOW)
         detail_before = fixture.store.read_task_detail(fixture.task_id("active"), NOW)
-        off = fixture.store.read_task_workspace(NOW, "Europe/Warsaw", issues_enabled=False)
-        on = fixture.store.read_task_workspace(NOW, "Europe/Warsaw", issues_enabled=True)
-        self.assertEqual(len(off.tasks), 1)
-        self.assertEqual(len(off.sources), 1)
-        self.assertEqual(off.availability.value, "ready")
-        self.assertNotIn("cos-project", {project.id for project in off.projects})
+        on = fixture.store.read_task_workspace(NOW, "Europe/Warsaw")
         self.assertEqual(len(on.tasks), 2)
         self.assertEqual(len(on.sources), 2)
         self.assertIn("cos-project", {project.id for project in on.projects})
@@ -142,9 +158,11 @@ class TaskWorkspaceTests(unittest.TestCase):
         self.assertTrue(fixture.store.reconcile_issue_repository(fixture.batch(fixture.cursor(), (test_issues.issue_fact("active"),))))
         with sqlite3.connect(fixture.path) as connection:
             connection.execute("UPDATE issue_facts SET workflow_status = NULL WHERE task_id = ?", (fixture.task_id("active"),))
-        result = fixture.store.read_task_workspace(NOW, "Europe/Warsaw", issues_enabled=True)
+        result = fixture.store.read_task_workspace(NOW, "Europe/Warsaw")
         self.assertEqual(result.tasks[0].status.value, "unknown")
         self.assertTrue(result.sources[0].count_incomplete)
+        self.assertEqual(fixture.store.read_task_detail(fixture.task_id("active"), NOW).task.status.value, "unknown")
+        self.assertNotIn(fixture.task_id("active"), {task.id for task in fixture.store.read_snapshot(NOW).tasks.items})
 
     def test_selected_tasknotes_scope_and_body_privacy(self):
         fixture = test_tasknotes.TaskNotesTests(methodName="test_explicit_mapping_reads_metadata_body_project_and_safe_source_link")

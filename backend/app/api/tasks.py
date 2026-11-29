@@ -82,7 +82,6 @@ def task_workspace(request: Request, response: Response) -> TaskWorkspace | Resp
     try:
         result = request.app.state.store.read_task_workspace(
             datetime.now(UTC), request.app.state.config.timezone,
-            issues_enabled=request.app.state.config.tasks_workspace_issues_enabled,
         )
     except (sqlite3.Error, OSError, ValueError, ValidationError):
         raise HTTPException(
@@ -151,7 +150,7 @@ async def update_work_window(task_id: str, request: Request):
             return error_response("invalid_window", 400)
     try:
         request.app.state.store.write_task_work_window(
-            task_id, window, issues_enabled=request.app.state.config.tasks_workspace_issues_enabled
+            task_id, window
         )
     except LookupError:
         return error_response("task_not_found", 404)

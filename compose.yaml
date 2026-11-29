@@ -10,7 +10,6 @@ services:
       COS_TASKNOTES_RUNTIME: docker
       COS_CALENDAR_DATA_ENABLED: ${COS_CALENDAR_DATA_ENABLED:-false}
       COS_CALENDAR_BACKUP_READY: ${COS_CALENDAR_BACKUP_READY:-false}
-      COS_TASKS_WORKSPACE_ISSUES_ENABLED: ${COS_TASKS_WORKSPACE_ISSUES_ENABLED:-false}
     volumes:
       - cos_data:/data
       - cos_credentials:/var/lib/cos-secrets

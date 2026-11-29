@@ -53,6 +53,8 @@ The UI uses project IDs and stable item IDs; names and titles are never React/da
 
 ## 4. Boundaries and file ownership
 
+The [2026-11-29 workspace refinement](TASK_WORKSPACE_REFINEMENTS_PLAN.md) keeps Daily Brief, workspace and detail requests independent over the shared SQLite cache. Each read is internally consistent; updates between requests can temporarily yield different versions. Shared eligibility/status semantics prevent reader-specific task facts. Daily Brief retains its approved relevant subset and metadata-only output, including mapped In progress issues only. The removed workspace issue flag does not replace provider selection/access controls or authorize acquisition.
+
 The integrator owns runtime composition, configuration, common/project contracts, migration ordering, persistence/read lifecycle, Daily Brief models/service, API composition, frontend integration, deployment and shared docs. TaskNotes adapter/reconciliation/details and Calendar adapter/acquisition/decisions are implemented in their domain modules. Coordinate shared writes and migrations explicitly; live source access remains gated by each domain's requirements.
 
 Daily Brief composes consistent SQLite snapshots and deterministic rules with a captured clock. It performs no provider I/O or LLM calls from GET requests. Calendar settings/detail mutations write only local CoS metadata under shared local browser session/Host/Origin/CSRF protections. Do not add a generic registry/repository/event bus.

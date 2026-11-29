@@ -4,6 +4,8 @@ Updated: 2026-11-13. Shared contracts, source-free Daily Brief, Google credentia
 
 This is the common contract for [email](EMAIL_PLAN.md), [tasks](TASK_PLAN.md), [calendars](CALENDAR_PLAN.md), [Daily Brief](DAILY_BRIEF_PLAN.md), and the separately staged [GitHub/GitLab issue integrations](ISSUE_INTEGRATIONS_PLAN.md). Read it before implementing any milestone. Domain plans use the same sections and milestone format: objective, scope, dependencies, acceptance, and verification. Technical details below are proposed implementation contracts unless identified as user-confirmed; unresolved choices are explicit gates, never assumed provider behavior.
 
+2026-11-29 approved refinement: Tasks, Daily Brief and task details independently consume the same SQLite task cache, with a consistent transaction per request and shared issue eligibility/effective-status semantics. Read times may differ; exact cross-view/tab snapshot identity is not required. Workspace source multiselect controls presentation, and Daily Brief retains its relevance subset without serializing the whole backlog. Remove the former workspace-specific issue flag; provider selection/access requirements remain. See [scope and acceptance](TASK_WORKSPACE_REFINEMENTS_PLAN.md). Independent acceptance is pending.
+
 ## When to read this doc
 
 Before implementing a domain model, adapter, persistence/sync change or Daily Brief milestone. This is the single home for cross-domain contracts; update dependent plans together if those contracts change.
@@ -101,7 +103,7 @@ An account can support calendar and email adapters without duplicating account i
 - Unknown optional values remain null; unknown source states remain explicitly unknown. Malformed required values produce an identified normalization failure, not silent defaults or a fabricated entity.
 - Add a typed optional canonical field when a product feature needs its shared meaning; update validation, migrations, adapter mappings, and contract consumers together. Do not add speculative fields to every entity.
 - Keep provider-specific details inside adapters by default. Any retained extension metadata must be explicitly justified, namespaced, validated, and excluded from general API/log output. No arbitrary user-defined schema or mapping script engine.
-- The workspace-only CoS work window is an inclusive pair of dates, separate from canonical task facts and Daily Brief. It follows the cached task record through failed reads and backup/restore, and is deleted on physical cache purge. Visibility and issue opt-in still gate edits; retained terminal TaskNotes entries permit clearing only.
+- The workspace-only CoS work window is an inclusive pair of dates, separate from canonical task facts and Daily Brief. It follows the cached task record through failed reads and backup/restore, and is deleted on physical cache purge. Visibility and source eligibility gate edits; retained terminal TaskNotes entries permit clearing only. The 2026-11-29 workspace refinement removes the former issue opt-in flag, including its local planning restriction.
 
 ## 5. Shared source and read contracts
 

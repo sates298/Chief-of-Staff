@@ -78,9 +78,10 @@ Completion target, not current acceptance: all accessible unfinished issues assi
 - [x] Implement a dedicated read-only task view with shared project, source, status and factual-date filters; independent verification remains pending.
 - [x] Keep TaskNotes authoritative; no native task storage is introduced.
 - [x] Add Apple Reminders as a read-only provider for the shared task store and workspace. Live EventKit/TCC, source formats, recurrence and measured visibility still require explicit authorization and verification.
-- [x] Implement opt-in reuse of eligible canonical GitHub/GitLab cache with synthetic fixtures; `COS_TASKS_WORKSPACE_ISSUES_ENABLED` defaults false. Enable it on a real installation only after every selected issue source passes the existing issue integration acceptance gates; synthetic opt-in neither authorizes live access nor starts acquisition. Jira remains a separate integration.
+- [x] Reuse eligible canonical GitHub/GitLab cache with synthetic fixtures. The approved 2026-11-29 refinement removes the workspace-specific issue flag, including its restriction on existing local day-window planning. Provider access and acceptance requirements remain; this neither authorizes live access nor starts acquisition. Jira remains a separate integration.
 - [x] Preserve source links, factual dates/status and per-source freshness or failures across the workspace; independent verification remains pending.
 - [ ] Local inclusive task work windows and visual guides are implemented for workspace use; independent acceptance remains pending. They do not change source facts or Daily Brief.
+- [ ] Independently accept the [2026-11-29 workspace refinements](plans/TASK_WORKSPACE_REFINEMENTS_PLAN.md): today highlighting, persisted source multiselect and aligned task facts from independent SQLite reads without a workspace issue flag. GPT-6.1 Terra completed implementation and reported passing basic self-checks; full acceptance remains separate.
 
 Completion: outstanding commitments can be found across the selected task providers and filtered by project without opening each source application.
 

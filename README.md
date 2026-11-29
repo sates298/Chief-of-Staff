@@ -14,9 +14,11 @@ Timeline entries preserve occurrence identity and provider status, show compact 
 
 ## Read-only Zadania workspace
 
-`/tasks` reads the local task cache through the protected, metadata-only `GET /api/tasks`; it does not fetch Daily Brief, start synchronization, or change source tasks. The shared date, status, project and source filters apply to the four-week factual-date grid and Kanban. The undated In progress count scopes only to project and source; incomplete coverage is labeled and unavailable data is not shown as zero. Task selection uses the existing persisted detail dialog. Filters persist locally across refreshes. TaskNotes keeps its own freshness and retention policy; GitHub/GitLab use selected eligible cached observations and remain subject to their separate live rollout gates.
+`/tasks` reads the local task cache through the protected, metadata-only `GET /api/tasks`; it does not fetch Daily Brief, start synchronization, or change source tasks. Tasks, Daily Brief and task details independently read the same SQLite database with consistent transactions per request. A synchronization between requests can make one screen temporarily newer; no shared browser snapshot or additional database is involved. Daily Brief keeps its relevance rules while Tasks exposes the broader eligible cache. TaskNotes keeps its own freshness and retention policy; GitHub/GitLab use selected eligible cached observations and remain subject to their separate provider access and acceptance requirements.
 
-`COS_TASKS_WORKSPACE_ISSUES_ENABLED` defaults to `false` in both Compose configurations. Enable it on a real installation only after every selected issue source passes the existing issue integration acceptance gates; setting it does not start acquisition, authorize access, or change Daily Brief or task-detail visibility. Synthetic opt-in is for cache-path testing only and is not live-access approval.
+The four-week task grid highlights the current day in the configured application timezone with a `Dziś` header. Source filtering supports multiple choices, select all and clear; date, status and project filters retain their existing behavior. Filters persist locally, including migration of a previous single-source choice. All mode follows newly configured sources; an explicit subset does not broaden when a source disappears. An empty selection displays no tasks. Source scope applies to the grid, Kanban and overlap indicators. The undated In progress count scopes only to project and source; incomplete coverage is labeled and unavailable data is not shown as zero. Task selection uses the existing persisted detail dialog.
+
+The obsolete `COS_TASKS_WORKSPACE_ISSUES_ENABLED` setting has been removed. Eligible cached issues are available without a workspace flag, including for existing local CoS day-window planning. Remove this variable from older environment/service configuration before upgrading; the backend rejects unsupported `COS_` settings. No data migration or new provider access is required. See the [approved refinements and acceptance scope](docs/plans/TASK_WORKSPACE_REFINEMENTS_PLAN.md); independent acceptance is pending.
 
 
 ## Run with Docker Compose
@@ -144,7 +146,7 @@ Health returns `{"status":"ok"}` for process reachability, independently of sour
 
 Keep its existing Compose project, persistent volumes, environment, Calendar flags, and exact override list. Do not replace it with the fresh project above or omit its Google, registered TaskNotes or issue-CA configuration. `down` preserves named volumes by default; never add `-v` unless deliberately deleting that installation's data.
 
-Supported backend settings are `COS_SQLITE_PATH`, `COS_TIMEZONE`, `COS_CREDENTIAL_DIRECTORY`, `COS_KEY_HANDOFF_PATH`, `COS_PUBLIC_ORIGIN`, `COS_TASKNOTES_RUNTIME`, `COS_TASKNOTES_MOUNT_MANIFEST`, `COS_CALENDAR_DATA_ENABLED`, `COS_CALENDAR_BACKUP_READY`, `COS_TASKS_WORKSPACE_ISSUES_ENABLED`, and `COS_ISSUE_CA_BUNDLE_DIRECTORY`. Unknown `COS_` settings fail fast. Calendar flags default false; backup readiness is an operator attestation, not an audit. The host registration helper uses Python 3 standard-library modules plus Docker Compose v2. `ISSUE_CA_BUNDLE_HOST_PATH` is Compose interpolation for `compose.issue-ca.yaml`, not a backend setting.
+Supported backend settings are `COS_SQLITE_PATH`, `COS_TIMEZONE`, `COS_CREDENTIAL_DIRECTORY`, `COS_KEY_HANDOFF_PATH`, `COS_PUBLIC_ORIGIN`, `COS_TASKNOTES_RUNTIME`, `COS_TASKNOTES_MOUNT_MANIFEST`, `COS_CALENDAR_DATA_ENABLED`, `COS_CALENDAR_BACKUP_READY`, and `COS_ISSUE_CA_BUNDLE_DIRECTORY`. Unknown `COS_` settings fail fast. Calendar flags default false; backup readiness is an operator attestation, not an audit. The host registration helper uses Python 3 standard-library modules plus Docker Compose v2. `ISSUE_CA_BUNDLE_HOST_PATH` is Compose interpolation for `compose.issue-ca.yaml`, not a backend setting.
 
 ## Local Google account authorization
 
@@ -323,7 +325,7 @@ Key backup/recovery is not implemented. Losing the Keychain key does not make SQ
 
 ## Task workspace day windows
 
-The Tasks workspace supports an inclusive, date-only personal work window stored locally in CoS. It never changes source deadlines, source plans, task status, Calendar or Daily Brief. The table shows saved windows as solid bars and an unsaved today-to-deadline guide for in-progress tasks as dashed; overlaps are informational. Terminal retained TaskNotes tasks may clear an old window only. Cached stale tasks remain editable while visible; issue tasks also require the existing workspace opt-in.
+The Tasks workspace supports an inclusive, date-only personal work window stored locally in CoS. It never changes source deadlines, source plans, task status, Calendar or Daily Brief. The table shows saved windows as solid bars and an unsaved today-to-deadline guide for in-progress tasks as dashed; overlaps are informational. Terminal retained TaskNotes tasks may clear an old window only. Cached stale tasks remain editable while visible; issue tasks must satisfy the shared source eligibility checks.
 
 Windows survive restart, incomplete sync and private backup/restore with retained task records. Physical cache deletion cascades to the window; restore does not bypass source reselect/reconnect gates. The planning session is `GET /api/tasks/planning-session`; `PUT` and `DELETE /api/tasks/{task_id}/work-window` require the task request marker, canonical Host and Origin, browser session cookie and CSRF token. Implementation is not independently accepted.
 
@@ -351,7 +353,7 @@ Use `http://127.0.0.1:5173`; Vite preserves the browser `Host` while proxying `/
 cd frontend
 npm run typecheck
 npm run build
-node --experimental-strip-types --test src/project-colors.test.mjs
+node --experimental-strip-types --test src/*.test.mjs
 ```
 
 ```sh

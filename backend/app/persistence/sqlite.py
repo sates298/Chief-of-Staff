@@ -1489,65 +1489,57 @@ def _read_tasks(
     return [_task_from_row(row) for row in rows]
 
 
-def _read_brief_issue_tasks(connection: sqlite3.Connection) -> list[Task]:
-    rows = connection.execute(
-        """SELECT t.*
+def _issue_effective_status(workflow_status: str | None) -> TaskStatus:
+    return TaskStatus(workflow_status or "unknown")
+
+
+def _eligible_issue_rows(
+    connection: sqlite3.Connection, task_id: str | None = None, *, brief_only: bool = False
+) -> list[sqlite3.Row]:
+    return connection.execute(
+        """SELECT t.*, r.id AS workspace_repository_id,
+                  f.workflow_status, COALESCE(f.workflow_status, 'unknown') AS workspace_status
            FROM task_records t
-           JOIN issue_facts f
-             ON f.task_id = t.id AND f.instance_id = t.instance_id
-           JOIN issue_repositories r
-             ON r.id = f.repository_id AND r.instance_id = f.instance_id
-           JOIN issue_workflow_mappings m
-             ON m.repository_id = r.id
-            AND m.external_value = f.workflow_value
-            AND m.task_status = 'in_progress'
-           WHERE t.namespace = 'issues'
-             AND t.status = 'in_progress'
-             AND f.source_state = 'open'
-             AND f.workflow_status = 'in_progress'
+           JOIN issue_facts f ON f.task_id = t.id AND f.instance_id = t.instance_id
+           JOIN issue_repositories r ON r.id = f.repository_id AND r.instance_id = f.instance_id
+           JOIN provider_instances p ON p.id = f.instance_id
+           LEFT JOIN issue_workflow_mappings m
+             ON m.repository_id = r.id AND m.external_value = f.workflow_value
+           WHERE t.namespace = 'issues' AND f.source_state = 'open'
              AND f.assignees_known = 1
-             AND (
-                 NOT EXISTS (
-                     SELECT 1 FROM issue_assignees ia
-                     WHERE ia.task_id = f.task_id
-                 )
-                 OR EXISTS (
-                     SELECT 1
-                     FROM issue_assignees ia
-                     JOIN issue_connections identity
-                       ON identity.identity_active = 1
-                     JOIN source_accounts principal
-                       ON principal.id = identity.account_id
-                     WHERE ia.task_id = f.task_id
-                       AND principal.instance_id = f.instance_id
-                       AND principal.external_identity = ia.external_id
-                 )
-             )
+             AND COALESCE(m.task_status, f.workflow_status, 'unknown') NOT IN ('done', 'canceled')
+             AND (NOT EXISTS (SELECT 1 FROM issue_assignees ia WHERE ia.task_id = f.task_id)
+                  OR EXISTS (
+                    SELECT 1 FROM issue_assignees ia
+                    JOIN issue_connections identity ON identity.identity_active = 1
+                    JOIN source_accounts principal ON principal.id = identity.account_id
+                    WHERE ia.task_id = f.task_id AND principal.instance_id = f.instance_id
+                      AND principal.external_identity = ia.external_id))
              AND EXISTS (
-                 SELECT 1
-                 FROM issue_observations o
-                 JOIN issue_connection_repositories s
-                   ON s.connection_id = o.connection_id
-                  AND s.repository_id = o.repository_id
-                 JOIN issue_connections c ON c.id = o.connection_id
-                 JOIN source_accounts account ON account.id = c.account_id
-                 JOIN provider_instances instance ON instance.id = account.instance_id
-                 JOIN issue_repository_states st
-                   ON st.connection_id = o.connection_id
-                  AND st.repository_id = o.repository_id
-                 WHERE o.task_id = f.task_id
-                   AND o.repository_id = f.repository_id
-                   AND s.enabled = 1
-                   AND c.identity_active = 1
-                   AND account.instance_id = f.instance_id
-                   AND instance.verified_at IS NOT NULL
-                   AND o.selection_generation = s.generation
-                   AND o.repository_revision = r.configuration_revision
-                   AND st.repository_revision = r.configuration_revision
-             )
-           ORDER BY t.id"""
+               SELECT 1 FROM issue_observations o
+               JOIN issue_connection_repositories s
+                 ON s.connection_id = o.connection_id AND s.repository_id = o.repository_id
+               JOIN issue_connections c ON c.id = o.connection_id
+               JOIN source_accounts a ON a.id = c.account_id
+               JOIN issue_repository_states st
+                 ON st.connection_id = o.connection_id AND st.repository_id = o.repository_id
+               WHERE o.task_id = f.task_id AND o.repository_id = f.repository_id
+                 AND s.enabled = 1 AND c.identity_active = 1
+                 AND a.instance_id = f.instance_id AND p.verified_at IS NOT NULL
+                 AND o.selection_generation = s.generation
+                 AND o.repository_revision = r.configuration_revision
+                 AND st.repository_revision = r.configuration_revision)
+             AND (? IS NULL OR t.id = ?)
+             AND (? = 0 OR (m.task_status = 'in_progress' AND f.workflow_status = 'in_progress'))
+           ORDER BY t.id""", (task_id, task_id, brief_only)
     ).fetchall()
-    return [_task_from_row(row) for row in rows]
+
+
+def _read_brief_issue_tasks(connection: sqlite3.Connection) -> list[Task]:
+    return [
+        _task_from_row(row).model_copy(update={"status": TaskStatus.IN_PROGRESS})
+        for row in _eligible_issue_rows(connection, brief_only=True)
+    ]
 
 
 def _read_active_issue_project_ids(connection: sqlite3.Connection) -> tuple[str, ...]:
@@ -1564,7 +1556,7 @@ def _read_active_issue_project_ids(connection: sqlite3.Connection) -> tuple[str,
              AND r.project_id IS NOT NULL
              AND f.source_state = 'open'
              AND f.assignees_known = 1
-             AND COALESCE(m.task_status, f.workflow_status, t.status)
+             AND COALESCE(m.task_status, f.workflow_status, 'unknown')
                  NOT IN ('done', 'canceled')
              AND (
                  NOT EXISTS (
@@ -4021,87 +4013,50 @@ class SQLiteStore:
 
     def _append_workspace_issues(
         self, connection: sqlite3.Connection, snapshot_at: datetime,
-        tasks: list[WorkspaceTask], sources: list[WorkspaceSource], issues_enabled: bool,
+        tasks: list[WorkspaceTask], sources: list[WorkspaceSource],
         task_id: str | None = None,
     ) -> None:
-        if issues_enabled:
-            issue_rows = connection.execute(
-                """SELECT t.id, t.title, t.deadline_kind, t.deadline_value, t.planned_for,
-                          t.project_id, r.id AS workspace_repository_id,
-                          COALESCE(f.workflow_status, 'unknown') AS workspace_status
-                   FROM task_records t
-                   JOIN issue_facts f ON f.task_id = t.id AND f.instance_id = t.instance_id
-                   JOIN issue_repositories r ON r.id = f.repository_id AND r.instance_id = f.instance_id
-                   JOIN provider_instances p ON p.id = f.instance_id
-                   LEFT JOIN issue_workflow_mappings m
-                     ON m.repository_id = r.id AND m.external_value = f.workflow_value
-                   WHERE t.namespace = 'issues' AND f.source_state = 'open'
-                     AND f.assignees_known = 1
-                     AND COALESCE(m.task_status, f.workflow_status, 'unknown') NOT IN ('done', 'canceled')
-                     AND (NOT EXISTS (SELECT 1 FROM issue_assignees ia WHERE ia.task_id = f.task_id)
-                          OR EXISTS (
-                            SELECT 1 FROM issue_assignees ia
-                            JOIN issue_connections identity ON identity.identity_active = 1
-                            JOIN source_accounts principal ON principal.id = identity.account_id
-                            WHERE ia.task_id = f.task_id AND principal.instance_id = f.instance_id
-                              AND principal.external_identity = ia.external_id))
-                     AND EXISTS (
-                       SELECT 1 FROM issue_observations o
-                       JOIN issue_connection_repositories s
-                         ON s.connection_id = o.connection_id AND s.repository_id = o.repository_id
-                       JOIN issue_connections c ON c.id = o.connection_id
-                       JOIN source_accounts a ON a.id = c.account_id
-                       JOIN issue_repository_states st
-                         ON st.connection_id = o.connection_id AND st.repository_id = o.repository_id
-                       WHERE o.task_id = f.task_id AND o.repository_id = f.repository_id
-                         AND s.enabled = 1 AND c.identity_active = 1
-                         AND a.instance_id = f.instance_id AND p.verified_at IS NOT NULL
-                         AND o.selection_generation = s.generation
-                         AND o.repository_revision = r.configuration_revision
-                         AND st.repository_revision = r.configuration_revision)
-                     AND (? IS NULL OR t.id = ?)
-                   ORDER BY t.id""", (task_id, task_id)
-            ).fetchall()
-            for row in issue_rows:
-                tasks.append(WorkspaceTask(
-                    id=row["id"], title=row["title"], status=row["workspace_status"],
-                    deadline=_temporal_value(row["deadline_kind"], row["deadline_value"]),
-                    planned_for=_date(row["planned_for"]), project_id=row["project_id"],
-                    source_id=f"issue:{row['workspace_repository_id']}",
-                ))
-            if task_id is not None:
-                return
-            issue_states, _ = _issue_projection_state(connection, snapshot_at)
-            for row in connection.execute(
-                """SELECT DISTINCT r.id, r.path, p.provider, p.web_root
-                   FROM issue_connection_repositories s
-                   JOIN issue_connections c ON c.id = s.connection_id
-                   JOIN source_accounts a ON a.id = c.account_id
-                   JOIN provider_instances p ON p.id = a.instance_id
-                   JOIN issue_repositories r ON r.id = s.repository_id AND r.instance_id = p.id
-                   WHERE s.enabled = 1 AND c.identity_active = 1 AND p.verified_at IS NOT NULL
-                   ORDER BY r.id"""
-            ):
-                source_id = f"issue:{row['id']}"
-                current_states = [state for state in issue_states if state.scope == row["id"]]
-                unknown_workflow = connection.execute(
-                    """SELECT 1 FROM issue_facts f
-                       JOIN issue_observations o ON o.task_id = f.task_id AND o.repository_id = f.repository_id
-                       JOIN issue_connection_repositories s ON s.connection_id = o.connection_id
-                           AND s.repository_id = o.repository_id
-                       JOIN issue_connections c ON c.id = o.connection_id
-                       WHERE f.repository_id = ? AND f.source_state = 'open'
-                         AND f.workflow_status IS NULL AND s.enabled = 1 AND c.identity_active = 1
-                       LIMIT 1""", (row["id"],),
-                ).fetchone() is not None
-                sources.append(WorkspaceSource(
-                    id=source_id, label=f"{row['provider']} · {row['web_root']} · {row['path']}",
-                    states=current_states, availability=_availability(current_states),
-                    count_incomplete=unknown_workflow or any(task.source_id == source_id and task.status == TaskStatus.UNKNOWN for task in tasks),
-                ))
+        issue_rows = _eligible_issue_rows(connection, task_id)
+        for row in issue_rows:
+            tasks.append(WorkspaceTask(
+                id=row["id"], title=row["title"], status=_issue_effective_status(row["workflow_status"]),
+                deadline=_temporal_value(row["deadline_kind"], row["deadline_value"]),
+                planned_for=_date(row["planned_for"]), project_id=row["project_id"],
+                source_id=f"issue:{row['workspace_repository_id']}",
+            ))
+        if task_id is not None:
+            return
+        issue_states, _ = _issue_projection_state(connection, snapshot_at)
+        for row in connection.execute(
+            """SELECT DISTINCT r.id, r.path, p.provider, p.web_root
+               FROM issue_connection_repositories s
+               JOIN issue_connections c ON c.id = s.connection_id
+               JOIN source_accounts a ON a.id = c.account_id
+               JOIN provider_instances p ON p.id = a.instance_id
+               JOIN issue_repositories r ON r.id = s.repository_id AND r.instance_id = p.id
+               WHERE s.enabled = 1 AND c.identity_active = 1 AND p.verified_at IS NOT NULL
+               ORDER BY r.id"""
+        ):
+            source_id = f"issue:{row['id']}"
+            current_states = [state for state in issue_states if state.scope == row["id"]]
+            unknown_workflow = connection.execute(
+                """SELECT 1 FROM issue_facts f
+                   JOIN issue_observations o ON o.task_id = f.task_id AND o.repository_id = f.repository_id
+                   JOIN issue_connection_repositories s ON s.connection_id = o.connection_id
+                       AND s.repository_id = o.repository_id
+                   JOIN issue_connections c ON c.id = o.connection_id
+                   WHERE f.repository_id = ? AND f.source_state = 'open'
+                     AND f.workflow_status IS NULL AND s.enabled = 1 AND c.identity_active = 1
+                   LIMIT 1""", (row["id"],),
+            ).fetchone() is not None
+            sources.append(WorkspaceSource(
+                id=source_id, label=f"{row['provider']} · {row['web_root']} · {row['path']}",
+                states=current_states, availability=_availability(current_states),
+                count_incomplete=unknown_workflow or any(task.source_id == source_id and task.status == TaskStatus.UNKNOWN for task in tasks),
+            ))
 
     def read_task_workspace(
-        self, snapshot_at: datetime, timezone: str | None, *, issues_enabled: bool = False
+        self, snapshot_at: datetime, timezone: str | None
     ) -> TaskWorkspace:
         connection = self._connect(create=False)
         try:
@@ -4185,7 +4140,7 @@ class SQLiteStore:
                     availability=_availability(current_states) if current_states else Availability.PENDING,
                     count_incomplete=False,
                 ))
-            self._append_workspace_issues(connection, snapshot_at, tasks, sources, issues_enabled)
+            self._append_workspace_issues(connection, snapshot_at, tasks, sources)
             windows = {
                 row["task_id"]: WorkWindow(start_date=row["start_date"], end_date=row["end_date"])
                 for row in connection.execute("SELECT task_id, start_date, end_date FROM task_work_windows")
@@ -4229,7 +4184,7 @@ class SQLiteStore:
             connection.close()
 
     def write_task_work_window(
-        self, task_id: str, window: WorkWindow | None, *, issues_enabled: bool = False
+        self, task_id: str, window: WorkWindow | None
     ) -> None:
         with closing(self._connect(create=False)) as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -4258,9 +4213,9 @@ class SQLiteStore:
                             ).fetchone() is not None
                             if visible:
                                 break
-                elif row is not None and issues_enabled:
+                elif row is not None:
                     tasks: list[WorkspaceTask] = []
-                    self._append_workspace_issues(connection, datetime.now(UTC), tasks, [], True, task_id)
+                    self._append_workspace_issues(connection, datetime.now(UTC), tasks, [], task_id)
                     visible = bool(tasks)
                 if not visible:
                     raise LookupError("task_not_visible")
@@ -4740,6 +4695,7 @@ class SQLiteStore:
                 if fact is None:
                     connection.execute("COMMIT")
                     return None
+                task = task.model_copy(update={"status": _issue_effective_status(fact["workflow_status"])})
                 observation_rows = connection.execute(
                     """SELECT c.id AS connection_id, c.account_id, c.auth_state,
                               c.generation AS connection_generation,

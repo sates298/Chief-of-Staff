@@ -6,6 +6,7 @@ export const tasksCopy = {
   historicalAvailability: { not_configured: "Nie było wybranych źródeł.", disabled: "Źródło było wyłączone.", pending: "Oczekiwano na dane.", ready: "Dane były aktualne.", partial: "Dane były niepełne lub nieaktualne.", unavailable: "Dane były niedostępne." },
   unavailable: "Dane źródeł są niedostępne.", partial: "Dane są niepełne lub nieaktualne.", ready: "Dane aktualne.",
   timezoneMissing: "Brak strefy czasowej aplikacji; filtrowanie dat jest niedostępne.",
+  none: "Żadne", selected: "wybrano", selectAll: "Zaznacz wszystkie", clear: "Wyczyść",
   date: "Data", status: "Status", project: "Projekt", source: "Źródło", all: "Wszystkie", noProject: "Bez projektu",
   dated: "Z datą", undated: "Bez daty", overdue: "Po terminie", upcoming: "Nadchodzące", custom: "Zakres dat",
   from: "Od", to: "Do", timeline: "Daty zadań", board: "Tablica zadań", previous: "Poprzednie cztery tygodnie", next: "Następne cztery tygodnie", today: "Dziś",
