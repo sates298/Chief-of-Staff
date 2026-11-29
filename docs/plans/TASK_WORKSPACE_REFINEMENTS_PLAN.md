@@ -88,3 +88,11 @@ Frontend typecheck/build, four Node tests, Compose static configuration, and dir
 - TW-04. The README supported settings list matches the backend allowlist. The retired flag appears only in upgrade guidance.
 
 Terra reported passing 42 targeted backend tests, frontend typecheck and production build, and four Node tests. The coordinator checked the README against the backend allowlist and ran `git diff --check`. The corrected failure and recovery wording and the 375 px long-label layout await independent browser recheck.
+
+## Follow-up: multiselect for every task filter
+
+Extend the source picker pattern to Date, Status, and Project. Each filter supports select all, clear, and a saved subset. Choices within one filter match as alternatives. A task must satisfy all four filters. Restore prior single values as one-choice subsets. A saved subset stays restricted if a project or source is temporarily missing.
+
+Date supports the existing presets and one custom range. Selecting the custom range from All starts a date subset with that range. An existing subset can combine the range with presets. Preserve the existing date and work-window matching rules. The undated In progress shortcut continues to set only Date and Status, and its count continues to use only Project and Source.
+
+Use the existing workspace response and client-side filtering. Check keyboard interaction, filter combinations, persistence and migration, and the expanded picker in both themes and at narrow widths.

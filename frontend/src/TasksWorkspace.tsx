@@ -2,29 +2,27 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Project } from "./brief";
 import { tasksCopy as c } from "./tasksCopy";
 import "./tasks.css";
-import { readSourceSelection, sourceSelected, toggleSource, type SourceSelection } from "./sourceSelection";
+import { sourceSelected, type SourceSelection } from "./sourceSelection";
+import { localDay, matchesScope, matchesTask, readFilters, taskDates, toggleFilterOption, type Filters } from "./taskFilters";
 
 type Stage = keyof typeof c.stages;
 type Availability = "not_configured" | "disabled" | "pending" | "ready" | "partial" | "unavailable";
 type Task = { id: string; title: string; status: Stage; deadline: { kind: "date" | "instant" | "floating"; value: string } | null; planned_for: string | null; work_window?: { start_date: string; end_date: string } | null; project_id: string | null; source_id: string };
 type Source = { id: string; label: string; availability: Availability; count_incomplete: boolean };
 type Snapshot = { snapshot_at: string; timezone: string | null; tasks: Task[]; projects: Project[]; sources: Source[]; availability: Availability };
-type Filters = { date: string; status: string; project: string; sources: SourceSelection; from: string; to: string };
-const defaults: Filters = { date: "all", status: "all", project: "all", sources: { mode: "all" }, from: "", to: "" };
 const stages = Object.keys(c.stages) as Stage[];
 const availabilities: Availability[] = ["not_configured", "disabled", "pending", "ready", "partial", "unavailable"];
-const days = ["all", "dated", "undated", "overdue", "upcoming", "custom"] as const;
+const days = ["dated", "undated", "overdue", "upcoming", "custom"] as const;
 
 function initialFilters(): Filters {
-  try {
-    const value = JSON.parse(localStorage.getItem("tasks-filters") || "{}");
-    return { ...defaults, ...Object.fromEntries(Object.entries(defaults).filter(([key]) => key !== "sources").map(([key, fallback]) => [key, typeof value[key] === "string" ? value[key] : fallback])), sources: readSourceSelection(value.sources, value.source) };
-  } catch { return defaults; }
+  try { return readFilters(JSON.parse(localStorage.getItem("tasks-filters") || "{}")); }
+  catch { return readFilters({}); }
 }
-function localDay(value: string, timezone: string): string {
-  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date(value));
-  const part = (type: string) => parts.find((item) => item.type === type)?.value;
-  return `${part("year")}-${part("month")}-${part("day")}`;
+
+type FilterOption = { id: string; label: string };
+function FilterPicker({ title, selection, options, onChange, allIds, customDate = false }: { title: string; selection: SourceSelection; options: FilterOption[]; onChange: (selection: SourceSelection) => void; allIds?: string[]; customDate?: boolean }) {
+  const availableIds = allIds ?? options.map((option) => option.id);
+  return <details className="tasks-source-filter"><summary>{title}: {selection.mode === "all" ? c.all : selection.ids.length === 0 ? c.none : `${selection.ids.length} ${c.selected}`}</summary><div className="tasks-source-options"><div><button type="button" onClick={() => onChange({ mode: "all" })}>{c.selectAll}</button> <button type="button" onClick={() => onChange({ mode: "subset", ids: [] })}>{c.clear}</button></div>{options.map((option) => <label key={option.id}><input type="checkbox" checked={selection.mode === "all" ? availableIds.includes(option.id) : selection.ids.includes(option.id)} onChange={(event) => onChange(toggleFilterOption(selection, option.id, availableIds, event.target.checked, customDate))} /><span>{option.label}</span></label>)}</div></details>;
 }
 function shift(day: string, n: number): string {
   const value = new Date(`${day}T00:00:00Z`);
@@ -34,10 +32,6 @@ function shift(day: string, n: number): string {
 function startOfWeek(day: string): string {
   const weekday = new Date(`${day}T00:00:00Z`).getUTCDay();
   return shift(day, -((weekday + 6) % 7));
-}
-function taskDates(task: Task, timezone: string): { deadline: string | null; planned: string | null } {
-  const deadline = task.deadline;
-  return { deadline: deadline ? deadline.kind === "instant" ? localDay(deadline.value, timezone) : deadline.value.slice(0, 10) : null, planned: task.planned_for };
 }
 function taskRange(task: Task, timezone: string, today: string): { start: string; end: string; kind: "saved" | "guide" } | null {
   if (task.work_window) return { start: task.work_window.start_date, end: task.work_window.end_date, kind: "saved" };
@@ -97,10 +91,6 @@ export function TasksWorkspace({ onOpen, onSnapshot }: { onOpen: (id: string) =>
         if (!response.ok) throw new Error("Task request failed");
         const next = parseSnapshot(await response.json());
         if (!active) return;
-        setFilters((old) => ({
-          ...old,
-          project: old.project === "all" || old.project === "none" || next.projects.some((project) => project.id === old.project) ? old.project : "all",
-        }));
         setSnapshot((old) => epoch === mutationEpoch.current || !old ? next : { ...next, tasks: next.tasks.map((task) => { const previous = old.tasks.find((item) => item.id === task.id); return previous ? { ...task, work_window: previous.work_window } : task; }) }); setFailed(false); snapshotCallback.current(next.projects, next.timezone);
         if (next.timezone) setWindowStart((old) => old ?? startOfWeek(localDay(new Date().toISOString(), next.timezone!)));
       } catch { if (active) setFailed(true); }
@@ -130,23 +120,8 @@ export function TasksWorkspace({ onOpen, onSnapshot }: { onOpen: (id: string) =>
     return () => { window.clearTimeout(timer); document.removeEventListener("visibilitychange", onVisible); };
   }, [timezone]);
   const today = timezone ? localDay(new Date(clock).toISOString(), timezone) : null;
-  const scoped = useMemo(() => (snapshot?.tasks || []).filter((task) =>
-    (filters.project === "all" || (filters.project === "none" ? task.project_id === null : task.project_id === filters.project)) &&
-    sourceSelected(filters.sources, task.source_id)), [snapshot, filters.project, filters.sources]);
-  const filtered = scoped.filter((task) => {
-    if (filters.status !== "all" && task.status !== filters.status) return false;
-    if (!timezone || !today) return filters.date === "all";
-    const dates = taskDates(task, timezone), values = [dates.deadline, dates.planned].filter((date): date is string => date !== null);
-    const window = task.work_window;
-    switch (filters.date) {
-      case "dated": return values.length > 0 || !!window;
-      case "undated": return values.length === 0 && !window;
-      case "overdue": return dates.deadline !== null && dates.deadline < today && ["backlog", "todo", "in_progress"].includes(task.status);
-      case "upcoming": return values.some((date) => date > today) || !!window && window.end_date > today;
-      case "custom": return values.some((date) => (!filters.from || date >= filters.from) && (!filters.to || date <= filters.to)) || !!window && intersects(window.start_date, window.end_date, filters.from, filters.to);
-      default: return true;
-    }
-  });
+  const scoped = useMemo(() => (snapshot?.tasks || []).filter((task) => matchesScope(task, filters)), [snapshot, filters.projects, filters.sources]);
+  const filtered = scoped.filter((task) => matchesTask(task, filters, timezone, today));
   const selectedSources = (snapshot?.sources || []).filter((source) => sourceSelected(filters.sources, source.id) && (filters.sources.mode !== "all" || source.availability !== "disabled"));
   const canCount = filters.sources.mode === "subset" && filters.sources.ids.length === 0 || selectedSources.some((source) => source.availability === "ready" || source.availability === "partial");
   const missingSelected = filters.sources.mode === "subset" && filters.sources.ids.some((id) => !snapshot?.sources.some((source) => source.id === id));
@@ -154,7 +129,7 @@ export function TasksWorkspace({ onOpen, onSnapshot }: { onOpen: (id: string) =>
   const count = timezone ? scoped.filter((task) => task.status === "in_progress" && !task.deadline && !task.planned_for && !task.work_window).length : 0;
   const projectName = (id: string | null) => snapshot?.projects.find((item) => item.id === id)?.name || c.noProject;
   const sourceName = (id: string) => snapshot?.sources.find((item) => item.id === id)?.label || id;
-  const update = (key: Exclude<keyof Filters, "sources">, value: string) => setFilters((old) => ({ ...old, [key]: value }));
+  const setSelection = (key: "dates" | "statuses" | "projects" | "sources", selection: SourceSelection) => setFilters((old) => ({ ...old, [key]: selection }));
   const openPlanning = (task: Task, trigger: HTMLButtonElement) => {
     planningTrigger.current = trigger;
     setDraft({ start: task.work_window?.start_date || "", end: task.work_window?.end_date || "" });
@@ -211,17 +186,17 @@ export function TasksWorkspace({ onOpen, onSnapshot }: { onOpen: (id: string) =>
       {!timezone && <p className="integration-alert warning">{c.timezoneMissing}</p>}
       {snapshot.sources.length > 0 && <details><summary>{failed ? c.historicalSources : c.source}</summary><ul>{snapshot.sources.map((source) => <li key={source.id}>{source.label}: {failed ? `${c.historicalStatus} ${c.historicalAvailability[source.availability]}` : c[source.availability]}{source.count_incomplete ? ` (${c.incomplete})` : ""}</li>)}</ul></details>}
       <div className="tasks-filters">
-        <label>{c.date}<select value={filters.date} onChange={(e) => update("date", e.target.value)}>{days.map((day) => <option key={day} value={day}>{c[day]}</option>)}</select></label>
-        {filters.date === "custom" && <><label>{c.from}<input type="date" value={filters.from} onChange={(e) => update("from", e.target.value)} /></label><label>{c.to}<input type="date" value={filters.to} onChange={(e) => update("to", e.target.value)} /></label></>}
-        <label>{c.status}<select value={filters.status} onChange={(e) => update("status", e.target.value)}><option value="all">{c.all}</option>{stages.map((stage) => <option value={stage} key={stage}>{c.stages[stage]}</option>)}</select></label>
-        <label>{c.project}<select value={filters.project} onChange={(e) => update("project", e.target.value)}><option value="all">{c.all}</option><option value="none">{c.noProject}</option>{snapshot.projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>
-        <details className="tasks-source-filter"><summary>{c.source}: {filters.sources.mode === "all" ? c.all : filters.sources.ids.length === 0 ? c.none : `${filters.sources.ids.length} ${c.selected}`}</summary><div className="tasks-source-options"><div><button type="button" onClick={() => setFilters((old) => ({ ...old, sources: { mode: "all" } }))}>{c.selectAll}</button> <button type="button" onClick={() => setFilters((old) => ({ ...old, sources: { mode: "subset", ids: [] } }))}>{c.clear}</button></div>{[...snapshot.sources, ...(filters.sources.mode === "subset" ? filters.sources.ids.filter((id) => !snapshot.sources.some((source) => source.id === id)).map((id) => ({ id, label: `${id} (${c.unavailable})`, availability: "unavailable" as const, count_incomplete: true })) : [])].map((source) => <label key={source.id}><input type="checkbox" checked={sourceSelected(filters.sources, source.id)} onChange={(event) => setFilters((old) => ({ ...old, sources: toggleSource(old.sources, source.id, snapshot.sources.map((item) => item.id), event.target.checked) }))} /><span>{source.label} ({failed && snapshot.sources.some((item) => item.id === source.id) ? `${c.historicalStatus} ${c.historicalAvailability[source.availability]}` : c[source.availability]}{source.count_incomplete ? `, ${c.incomplete}` : ""})</span></label>)}</div></details>
+        <FilterPicker title={c.date} selection={filters.dates} options={days.map((day) => ({ id: day, label: c[day] }))} allIds={days.filter((day) => day !== "custom")} customDate onChange={(selection) => setSelection("dates", selection)} />
+        {filters.dates.mode === "subset" && filters.dates.ids.includes("custom") && <><label>{c.from}<input type="date" value={filters.from} onChange={(e) => setFilters((old) => ({ ...old, from: e.target.value }))} /></label><label>{c.to}<input type="date" value={filters.to} onChange={(e) => setFilters((old) => ({ ...old, to: e.target.value }))} /></label></>}
+        <FilterPicker title={c.status} selection={filters.statuses} options={stages.map((stage) => ({ id: stage, label: c.stages[stage] }))} onChange={(selection) => setSelection("statuses", selection)} />
+        <FilterPicker title={c.project} selection={filters.projects} options={[{ id: "none", label: c.noProject }, ...snapshot.projects.map((project) => ({ id: project.id, label: project.name })), ...(filters.projects.mode === "subset" ? filters.projects.ids.filter((id) => id !== "none" && !snapshot.projects.some((project) => project.id === id)).map((id) => ({ id, label: `${id} (${c.missingProject})` })) : [])]} onChange={(selection) => setSelection("projects", selection)} />
+        <FilterPicker title={c.source} selection={filters.sources} options={[...snapshot.sources.map((source) => ({ id: source.id, label: `${source.label} (${failed ? `${c.historicalStatus} ${c.historicalAvailability[source.availability]}` : c[source.availability]}${source.count_incomplete ? `, ${c.incomplete}` : ""})` })), ...(filters.sources.mode === "subset" ? filters.sources.ids.filter((id) => !snapshot.sources.some((source) => source.id === id)).map((id) => ({ id, label: `${id} (${c.unavailable}, ${c.incomplete})` })) : [])]} onChange={(selection) => setSelection("sources", selection)} />
       </div>
       <section className="tasks-section" aria-labelledby="tasks-timeline-title"><div className="tasks-section-heading"><h2 id="tasks-timeline-title">{c.timeline}</h2><div className="tasks-controls"><button type="button" onClick={() => windowStart && setWindowStart(shift(windowStart, -28))}>{c.previous}</button><button type="button" onClick={() => today && setWindowStart(startOfWeek(today))}>{c.today}</button><button type="button" onClick={() => windowStart && setWindowStart(shift(windowStart, 28))}>{c.next}</button></div></div>
         <p>{c.deadline}: ● · {c.overdueDeadline}: ! · {c.planned}: ◆ · {c.savedWindow}: ▰ · {c.guide}: ┄ · {c.overlap}: ▧</p>
         <div className="tasks-grid-scroll" tabIndex={0}><table className="tasks-grid"><thead><tr><th>{c.title}</th>{visibleDays.map((day) => <th key={day} scope="col" className={[overlaps.has(day) ? "tasks-overlap" : "", day === today ? "tasks-today" : ""].join(" ")} title={overlaps.has(day) ? c.overlap : undefined} aria-current={day === today ? "date" : undefined}><time dateTime={day}>{day === today && <span>{c.today}<br /></span>}{day.slice(5)}</time></th>)}</tr></thead><tbody>{rows.map((task) => { const dates = taskDates(task, timezone!); const range = taskRange(task, timezone!, today!); return <tr key={task.id}><th scope="row"><button type="button" onClick={() => onOpen(task.id)}>{task.title}</button></th>{visibleDays.map((day) => { const inside = range && intersects(range.start, range.end, day, day); const overdue = dates.deadline === day && day < today!; return <td key={day} className={[overlaps.has(day) ? "tasks-overlap" : "", day === today ? "tasks-today" : ""].join(" ")}>{inside && <span className={`tasks-bar tasks-bar-${range.kind}`} title={range.kind === "saved" ? c.savedWindow : c.guide} aria-label={range.kind === "saved" ? c.savedWindow : c.guide} />}{dates.deadline === day && <span className="tasks-marker" title={overdue ? c.overdueDeadline : c.deadline} aria-label={overdue ? c.overdueDeadline : c.deadline}>{overdue ? "!" : "●"}</span>}{dates.planned === day && <span className="tasks-marker" title={c.planned} aria-label={c.planned}>◆</span>}</td>; })}</tr>; })}</tbody></table></div>
         {rows.length === 0 && <p>{c.noDated}</p>}
-        <button className="integration-button" type="button" onClick={() => { setFilters((old) => ({ ...old, date: "undated", status: "in_progress" })); board.current?.scrollIntoView(); board.current?.focus(); }}>{c.count}: {canCount && timezone ? count : "—"}{countIncomplete && canCount ? ` (${c.incomplete})` : ""}</button>
+        <button className="integration-button" type="button" onClick={() => { setFilters((old) => ({ ...old, dates: { mode: "subset", ids: ["undated"] }, statuses: { mode: "subset", ids: ["in_progress"] } })); board.current?.scrollIntoView(); board.current?.focus(); }}>{c.count}: {canCount && timezone ? count : "—"}{countIncomplete && canCount ? ` (${c.incomplete})` : ""}</button>
       </section>
       <section className="tasks-section" ref={board} tabIndex={-1} aria-labelledby="tasks-board-title"><h2 id="tasks-board-title">{c.board}</h2>{filtered.length === 0 && <p>{c.empty}</p>}<div className="tasks-board">{stages.map((stage) => <div className="tasks-column" key={stage}><h3>{c.stages[stage]}</h3>{filtered.filter((task) => task.status === stage).map((task) => <article className="tasks-card" key={task.id}><button type="button" className="tasks-card-detail" onClick={() => onOpen(task.id)}><strong>{task.title}</strong><span>{projectName(task.project_id)}</span><span>{sourceName(task.source_id)}</span></button>{(!["done", "canceled"].includes(task.status) || task.work_window) && <button type="button" onClick={(event) => openPlanning(task, event.currentTarget)}>{task.work_window ? c.changePlan : c.plan}</button>}</article>)}</div>)}</div></section>
       <dialog ref={dialog} onCancel={(event) => { event.preventDefault(); if (!saving) closePlanning(); }} aria-labelledby="planning-title">
